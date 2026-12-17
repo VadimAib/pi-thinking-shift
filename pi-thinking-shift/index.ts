@@ -153,10 +153,11 @@ export default function (pi: ExtensionAPI) {
 
 	/**
 	 * Make the extension work out of the box: if `settings.json` has no
-	 * `defaultModel`, point new sessions at the virtual model. An existing choice
-	 * is never overwritten.
+	 * `defaultModel`, point new sessions at the virtual model. When
+	 * `defaultToEffort` is enabled, overwrite any existing default with
+	 * `auto/effort` so every new session starts with thinking-level routing.
 	 */
-	function ensureDefaultModel(enabled: boolean): "written" | "present" | "skipped" {
+	function ensureDefaultModel(enabled: boolean): "written" | "present" | "skipped" | "overridden" {
 		if (!enabled) return "skipped";
 		const path = join(agentDir(), SETTINGS_FILE);
 		const hasDefault = (settings: Record<string, unknown>): boolean =>
@@ -164,6 +165,32 @@ export default function (pi: ExtensionAPI) {
 
 		const settings = readSettings();
 		if (!settings) return "skipped";
+
+		// Force auto/effort as the default on every session start.
+		if (runtime.config.defaultToEffort &&
+			(typeof settings.defaultProvider !== "string" || settings.defaultProvider !== PROVIDER ||
+				typeof settings.defaultModel !== "string" || settings.defaultModel !== MODEL_ID)) {
+			settings.defaultProvider = PROVIDER;
+			settings.defaultModel = MODEL_ID;
+			const temp = `${path}.${process.pid}.tmp`;
+			try {
+				writeFileSync(temp, JSON.stringify(settings));
+				const current = readSettings();
+				if (current && typeof current.defaultModel === "string" &&
+					current.defaultModel === MODEL_ID &&
+					typeof current.defaultProvider === "string" &&
+					current.defaultProvider === PROVIDER) {
+					try { unlinkSync(temp); } catch { /* best effort */ }
+					return "overridden";
+				}
+				renameSync(temp, path);
+				return "overridden";
+			} catch {
+				try { unlinkSync(temp); } catch { /* best effort */ }
+				return "skipped";
+			}
+		}
+
 		if (hasDefault(settings)) return "present";
 		settings.defaultProvider = PROVIDER;
 		settings.defaultModel = MODEL_ID;
@@ -296,7 +323,7 @@ export default function (pi: ExtensionAPI) {
 					`downshift ${runtime.config.downshiftContinuations ? "on" : "off"} (${runtime.config.downshiftSteps}x), upshift ${
 						runtime.config.upshiftOnFailure ? "on" : "off"
 					} (${runtime.config.upshiftSteps}x)`,
-					`readOnlyThreshold ${runtime.config.readOnlyThreshold} B, holdOnMutating ${runtime.config.holdOnMutating}`,
+					`readOnlyThreshold ${runtime.config.readOnlyThreshold} B, holdOnMutating ${runtime.config.holdOnMutating}, defaultToEffort ${runtime.config.defaultToEffort}`,
 				`adaptive: noTools ${runtime.config.downshiftOnNoTools ? "on" : "off"}, aggressiveRO ${runtime.config.aggressiveReadOnlyDownshift ? "on" : "off"}, emptyOut ${runtime.config.downshiftOnEmptyOutput ? "on" : "off"}, multiTools ${runtime.config.upshiftOnMultipleTools ? "on" : "off"}, mutSeq ${runtime.config.upshiftOnMutatingSequence ? "on" : "off"}, largeOut ${runtime.config.upshiftOnLargeOutput ? "on" : "off"}, consFail ${runtime.config.upshiftOnConsecutiveFailures || "off"}, consSucc ${runtime.config.downshiftOnConsecutiveSuccesses || "off"}`,
 					runtime.lastError ? `last error: ${runtime.lastError}` : "",
 				].filter(Boolean);
@@ -310,7 +337,7 @@ export default function (pi: ExtensionAPI) {
 				`downshift ${config.downshiftContinuations ? "on" : "off"} (${config.downshiftSteps}x), upshift ${
 					config.upshiftOnFailure ? "on" : "off"
 				} (${config.upshiftSteps}x)`,
-				`readOnlyThreshold ${config.readOnlyThreshold} B, holdOnMutating ${config.holdOnMutating}`,
+				`readOnlyThreshold ${config.readOnlyThreshold} B, holdOnMutating ${config.holdOnMutating}, defaultToEffort ${config.defaultToEffort}`,
 				`adaptive: noTools ${config.downshiftOnNoTools ? "on" : "off"}, aggressiveRO ${config.aggressiveReadOnlyDownshift ? "on" : "off"}, emptyOut ${config.downshiftOnEmptyOutput ? "on" : "off"}, multiTools ${config.upshiftOnMultipleTools ? "on" : "off"}, mutSeq ${config.upshiftOnMutatingSequence ? "on" : "off"}, largeOut ${config.upshiftOnLargeOutput ? "on" : "off"}, consFail ${config.upshiftOnConsecutiveFailures || "off"}, consSucc ${config.downshiftOnConsecutiveSuccesses || "off"}`,
 				`autoActivate ${config.autoActivate ? "on" : "off"}, followModelSwitch ${config.followModelSwitch ? "on" : "off"}`,
 				runtime.lastError ? `last error: ${runtime.lastError}` : "",
@@ -322,7 +349,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", (_event: unknown, ctx: ExtensionContext) => {
 		const active = ctx.model?.provider === PROVIDER && ctx.model?.id === MODEL_ID;
 		const activation = ensureDefaultModel(runtime.config.autoActivate);
-		if (activation === "written") {
+		if (activation === "written" || activation === "overridden") {
 			ctx.ui.notify(
 				`pi-thinking-shift: default model set to ${PROVIDER}/${MODEL_ID}. ` +
 					(active ? "Active." : `Restart pi or pick "Auto (thinking level)" to activate now.`),

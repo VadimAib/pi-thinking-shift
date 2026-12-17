@@ -19,6 +19,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
 - Configurable step sizes: `downshiftSteps`, `upshiftSteps`.
 - Configurable large-output threshold: `readOnlyThreshold` (default 32 KB).
 - `holdOnMutating` — set to `false` to downshift on mutating turns instead of holding at base.
+- `defaultToEffort` — when `true`, overwrites `defaultProvider`/`defaultModel` with `auto/effort`
+  on every session start, so all new sessions begin with thinking-level routing.
 - `computeSignals()` and `ContextSignals` in `rules.ts`: deterministic per-turn signals
   (tool count, mutating/read-only counts, total bytes, empty output, consecutive counters).
 - `/thinking-shift probe` now reports step sizes, threshold, `holdOnMutating`, and every adaptive

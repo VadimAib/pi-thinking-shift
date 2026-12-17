@@ -118,6 +118,7 @@ Missing or invalid files fall back to defaults; a broken file never stops pi fro
 | `downshiftOnConsecutiveSuccesses` | `0` | Downshift after N consecutive successful turns (`0` disables). |
 | `showStatus` | `true` | Show the last routing decision in the status line. |
 | `autoActivate` | `true` | Write `defaultProvider`/`defaultModel` when `defaultModel` is unset. |
+| `defaultToEffort` | `false` | Overwrite `defaultProvider`/`defaultModel` with `auto/effort` on every session start, so all new sessions begin with thinking-level routing. |
 | `followModelSwitch` | `true` | Treat a physical model picked in `/model` as the routing target. |
 
 ## Status line
@@ -136,6 +137,11 @@ pi install npm:pi-thinking-shift
 Then select **"Auto (thinking level)"** in `/model`, or set `defaultProvider: "auto"` and
 `defaultModel: "effort"` in `settings.json`. `autoActivate` writes the default only when
 `defaultModel` is unset, so an existing real-model default is left alone.
+
+To have every new session start with `auto/effort` automatically, set
+`"defaultToEffort": true` in `~/.pi/agent/pi-thinking-shift.json`. The extension will
+overwrite `defaultProvider`/`defaultModel` on each session start. If you later pick a
+physical model in `/model`, `followModelSwitch` keeps it as the routing target.
 
 The package declares its extension entry as `./pi-thinking-shift/index.ts`, so Pi shows the
 extension as `pi-thinking-shift` in the startup header (not as a bare folder name).

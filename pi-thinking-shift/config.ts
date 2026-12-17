@@ -50,6 +50,8 @@ export interface Config {
 	showStatus: boolean;
 	/** Write defaultProvider/defaultModel when defaultModel is unset. */
 	autoActivate: boolean;
+	/** Overwrite defaultProvider/defaultModel with auto/effort on every session start. */
+	defaultToEffort: boolean;
 	/** Treat a physical model picked in /model as the routing target. */
 	followModelSwitch: boolean;
 }
@@ -74,6 +76,7 @@ export const DEFAULT_CONFIG: Config = {
 	downshiftOnConsecutiveSuccesses: 0,
 	showStatus: true,
 	autoActivate: true,
+	defaultToEffort: false,
 	followModelSwitch: true,
 };
 
@@ -129,6 +132,7 @@ export function normalizeConfig(raw: unknown): Config {
 		downshiftOnConsecutiveSuccesses: asNumber(root.downshiftOnConsecutiveSuccesses, DEFAULT_CONFIG.downshiftOnConsecutiveSuccesses),
 		showStatus: asBoolean(root.showStatus, DEFAULT_CONFIG.showStatus),
 		autoActivate: asBoolean(root.autoActivate, DEFAULT_CONFIG.autoActivate),
+		defaultToEffort: asBoolean(root.defaultToEffort, DEFAULT_CONFIG.defaultToEffort),
 		followModelSwitch: asBoolean(root.followModelSwitch, DEFAULT_CONFIG.followModelSwitch),
 	};
 }
