@@ -1,0 +1,244 @@
+/**
+ * Pure thinking-level routing rules for pi-thinking-shift.
+ *
+ * No classifier, no model, no network. The rules are deterministic and computed
+ * from the request reason, the tool results since the last user message, and
+ * the user's selected base level.
+ *
+ * See DESIGN.md §4 for the rule table.
+ */
+
+/** Every thinking level Pi knows, weakest first. */
+export const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+
+export type Level = (typeof LEVELS)[number];
+
+/** Tools that only read state. A successful call means the turn is still gathering context. */
+export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
+	"read",
+	"ls",
+	"grep",
+	"find",
+	"glob",
+	"web_search",
+	"web_fetch",
+]);
+
+/** Tools that change state. A successful call means real work is happening. */
+export const MUTATING_TOOLS: ReadonlySet<string> = new Set(["edit", "write", "bash", "patch"]);
+
+/** Threshold below which read-only output still counts as "gathering context". */
+export const LARGE_OUTPUT_THRESHOLD = 32 * 1024;
+
+export function isLevel(value: unknown): value is Level {
+	return typeof value === "string" && (LEVELS as readonly string[]).includes(value);
+}
+
+export function levelIndex(level: Level): number {
+	return LEVELS.indexOf(level);
+}
+
+/** Move `level` by `steps` positions, never leaving `[min, max]`. */
+export function stepLevel(level: Level, steps: number, min: Level, max: Level): Level {
+	const low = levelIndex(min);
+	const high = levelIndex(max);
+	const target = Math.min(Math.max(levelIndex(level) + steps, low), high);
+	return LEVELS[target] ?? min;
+}
+
+/**
+ * Clamp a level into `[min, max]`. An unknown level falls back to `fallback`,
+ * which is then clamped as well.
+ */
+export function clampLevel(level: unknown, min: Level, max: Level, fallback: Level): Level {
+	const base = isLevel(level) ? level : fallback;
+	const low = levelIndex(min);
+	const high = levelIndex(max);
+	const index = Math.min(Math.max(levelIndex(base), low), high);
+	return LEVELS[index] ?? fallback;
+}
+
+/**
+ * Snap a level to the closest level the model actually supports. Ties prefer the
+ * lower level, so a model without `high` gets `medium` rather than `xhigh`.
+ */
+export function snapToSupported(level: Level, supported: readonly Level[]): Level {
+	if (supported.length === 0) return level;
+	if (supported.includes(level)) return level;
+	const wanted = levelIndex(level);
+	let best = supported[0] as Level;
+	let bestDistance = Number.POSITIVE_INFINITY;
+	for (const candidate of supported) {
+		const distance = Math.abs(levelIndex(candidate) - wanted);
+		if (distance < bestDistance || (distance === bestDistance && levelIndex(candidate) < levelIndex(best))) {
+			best = candidate;
+			bestDistance = distance;
+		}
+	}
+	return best;
+}
+
+/** A tool result the router looks at. Mirrors the fields of pi's `ToolResultMessage`. */
+export interface ToolOutcome {
+	toolName: string;
+	isError: boolean;
+	/** Approximate size of the tool output in bytes (text content). */
+	outputBytes?: number;
+	/** Whether the output contains a stack trace. */
+	hasStackTrace?: boolean;
+	/** Non-zero bash exit code parsed from the output text. Bash reports `isError: false`. */
+	exitCode?: number;
+}
+
+export type ContinuationKind = "read-only" | "mutating" | "failed" | "unknown";
+
+/** Approximate byte size of a tool result's text content. */
+function estimateOutputBytes(content: unknown): number {
+	if (typeof content === "string") return content.length;
+	if (!Array.isArray(content)) return 0;
+	let total = 0;
+	for (const block of content) {
+		if (typeof block === "string") total += block.length;
+		else if (block && typeof block === "object" && "text" in block) {
+			const text = (block as { text?: unknown }).text;
+			if (typeof text === "string") total += text.length;
+		}
+	}
+	return total;
+}
+
+/** Whether the text contains a stack trace. */
+function hasStackTraceText(text: string): boolean {
+	return /\bat\s+\S+:\d+:\d+/m.test(text) || /stack trace/i.test(text) || /Traceback \(most recent/i.test(text);
+}
+
+/** Parse a non-zero bash exit code from output text, e.g. "exit code: 1\n". */
+export function bashExitCode(text: string): number | undefined {
+	const match = /^exit code: ([1-9]\d*)/m.exec(text);
+	return match ? Number(match[1]) : undefined;
+}
+
+/**
+ * Classify the tool results that arrived since the last user message.
+ *
+ * Order of precedence: failed > mutating > read-only > unknown.
+ * A bash result with a non-zero exit code counts as failed even though
+ * pi sets `isError: false` for bash.
+ */
+export function continuationKind(results: readonly ToolOutcome[]): ContinuationKind {
+	if (results.length === 0) return "unknown";
+	if (results.some((result) => result.isError)) return "failed";
+	if (results.some((result) => result.hasStackTrace)) return "failed";
+	if (results.some((result) => result.exitCode !== undefined && result.exitCode !== 0)) return "failed";
+	if (results.some((result) => MUTATING_TOOLS.has(result.toolName))) return "mutating";
+	const allReadOnly = results.every((result) => READ_ONLY_TOOLS.has(result.toolName));
+	if (!allReadOnly) return "unknown";
+	const totalBytes = results.reduce((sum, r) => sum + (r.outputBytes ?? 0), 0);
+	if (totalBytes >= LARGE_OUTPUT_THRESHOLD) return "unknown";
+	return "read-only";
+}
+
+/** Tool results that arrived after the last user message. */
+export function toolResultsSinceLastUser(
+	messages: readonly { role: string; toolName?: string; isError?: boolean; content?: unknown }[],
+): ToolOutcome[] {
+	let start = 0;
+	for (let i = messages.length - 1; i >= 0; i--) {
+		if (messages[i]?.role === "user") {
+			start = i + 1;
+			break;
+		}
+	}
+	const results: ToolOutcome[] = [];
+	for (let i = start; i < messages.length; i++) {
+		const message = messages[i];
+		if (message?.role !== "toolResult" || typeof message.toolName !== "string") continue;
+		const bytes = estimateOutputBytes(message.content);
+		let text = "";
+		if (typeof message.content === "string") text = message.content;
+		else if (Array.isArray(message.content)) {
+			text = message.content
+				.map((b) => (typeof b === "string" ? b : (b && typeof b === "object" && "text" in b ? String((b as { text?: unknown }).text ?? "") : "")))
+				.join("\n");
+		}
+		results.push({
+			toolName: message.toolName,
+			isError: message.isError === true,
+			outputBytes: bytes,
+			hasStackTrace: hasStackTraceText(text),
+			exitCode: message.toolName === "bash" ? bashExitCode(text) : undefined,
+		});
+	}
+	return results;
+}
+
+/**
+ * Resolve the thinking level for one request, exactly per DESIGN.md §4.
+ *
+ * - `base === "off"` → always `off`, source `"off"`. Nothing raises it.
+ * - `base > off` → effective floor is the higher of `minLevel` and `"minimal"`;
+ *   the extension never auto-lowers to `off`.
+ * - `user` / `retry` → `base`.
+ * - `continuation` → see rule table.
+ * - `direct` → `clamp(directLevel)`.
+ *
+ * Returns the level and a status-line source tag.
+ */
+/** The subset of a route request the rules need. */
+export interface RouteInput {
+	thinkingLevel: unknown;
+	reason: string;
+	messages: readonly { role: string; toolName?: string; isError?: boolean; content?: unknown }[];
+}
+
+export function resolveLevel(
+	request: RouteInput,
+	config: {
+		minLevel: Level;
+		maxLevel: Level;
+		directLevel: Level;
+		downshiftContinuations: boolean;
+		upshiftOnFailure: boolean;
+	},
+): { level: Level; source: string } {
+	const base = isLevel(request.thinkingLevel) ? request.thinkingLevel : "medium";
+
+	// Absolute rule: off is absolute. Nothing raises it.
+	if (base === "off") return { level: "off", source: "off" };
+
+	// Effective floor: higher of minLevel and "minimal"; never auto-lower to off.
+	const floor = levelIndex(config.minLevel) >= levelIndex("minimal") ? config.minLevel : "minimal";
+	const ceiling = config.maxLevel;
+
+	const clamp = (level: Level): Level => clampLevel(level, floor, ceiling, base);
+
+	if (request.reason === "user") return { level: base, source: "base" };
+	if (request.reason === "retry") return { level: base, source: "retry" };
+	if (request.reason === "direct") {
+		const level = clamp(config.directLevel);
+		return { level, source: "direct" };
+	}
+
+	// continuation
+	const results = toolResultsSinceLastUser(request.messages);
+	const kind = continuationKind(results);
+
+	if (kind === "read-only") {
+		if (!config.downshiftContinuations) return { level: base, source: "held" };
+		const down = stepLevel(base, -1, floor, ceiling);
+		return { level: down, source: "downshift" };
+	}
+
+	if (kind === "failed") {
+		if (config.upshiftOnFailure) {
+			const up = stepLevel(base, +1, floor, ceiling);
+			return { level: up, source: "upshift" };
+		}
+		return { level: base, source: "held" };
+	}
+
+	if (kind === "mutating") return { level: base, source: "held" };
+
+	// unknown tool / no results
+	return { level: base, source: "base" };
+}
