@@ -27,8 +27,8 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
 /** Tools that change state. A successful call means real work is happening. */
 export const MUTATING_TOOLS: ReadonlySet<string> = new Set(["edit", "write", "bash", "patch"]);
 
-/** Threshold below which read-only output still counts as "gathering context". */
-export const LARGE_OUTPUT_THRESHOLD = 32 * 1024;
+/** Default threshold below which read-only output still counts as "gathering context". */
+export const DEFAULT_READ_ONLY_THRESHOLD = 32 * 1024;
 
 export function isLevel(value: unknown): value is Level {
 	return typeof value === "string" && (LEVELS as readonly string[]).includes(value);
@@ -124,8 +124,14 @@ export function bashExitCode(text: string): number | undefined {
  * Order of precedence: failed > mutating > read-only > unknown.
  * A bash result with a non-zero exit code counts as failed even though
  * pi sets `isError: false` for bash.
+ *
+ * @param threshold - bytes above which read-only output is treated as "large"
+ * (and therefore `unknown`, not `read-only`).
  */
-export function continuationKind(results: readonly ToolOutcome[]): ContinuationKind {
+export function continuationKind(
+	results: readonly ToolOutcome[],
+	threshold: number = DEFAULT_READ_ONLY_THRESHOLD,
+): ContinuationKind {
 	if (results.length === 0) return "unknown";
 	if (results.some((result) => result.isError)) return "failed";
 	if (results.some((result) => result.hasStackTrace)) return "failed";
@@ -134,7 +140,7 @@ export function continuationKind(results: readonly ToolOutcome[]): ContinuationK
 	const allReadOnly = results.every((result) => READ_ONLY_TOOLS.has(result.toolName));
 	if (!allReadOnly) return "unknown";
 	const totalBytes = results.reduce((sum, r) => sum + (r.outputBytes ?? 0), 0);
-	if (totalBytes >= LARGE_OUTPUT_THRESHOLD) return "unknown";
+	if (totalBytes >= threshold) return "unknown";
 	return "read-only";
 }
 
@@ -172,6 +178,46 @@ export function toolResultsSinceLastUser(
 	return results;
 }
 
+/** Deterministic signals derived from the previous turn's tool results. */
+export interface ContextSignals {
+	toolCount: number;
+	mutatingCount: number;
+	readOnlyCount: number;
+	totalBytes: number;
+	hasEmptyOutput: boolean;
+	consecutiveFailures: number;
+	consecutiveSuccesses: number;
+}
+
+/** Compute `ContextSignals` from tool results and message history. */
+export function computeSignals(
+	results: readonly ToolOutcome[],
+	consecutiveFailures: number,
+	consecutiveSuccesses: number,
+): ContextSignals {
+	let mutatingCount = 0;
+	let readOnlyCount = 0;
+	let totalBytes = 0;
+	let hasEmptyOutput = false;
+
+	for (const result of results) {
+		totalBytes += result.outputBytes ?? 0;
+		if ((result.outputBytes ?? 0) === 0) hasEmptyOutput = true;
+		if (MUTATING_TOOLS.has(result.toolName)) mutatingCount++;
+		else if (READ_ONLY_TOOLS.has(result.toolName)) readOnlyCount++;
+	}
+
+	return {
+		toolCount: results.length,
+		mutatingCount,
+		readOnlyCount,
+		totalBytes,
+		hasEmptyOutput,
+		consecutiveFailures,
+		consecutiveSuccesses,
+	};
+}
+
 /**
  * Resolve the thinking level for one request, exactly per DESIGN.md §4.
  *
@@ -198,7 +244,28 @@ export function resolveLevel(
 		maxLevel: Level;
 		directLevel: Level;
 		downshiftContinuations: boolean;
+		downshiftSteps: number;
 		upshiftOnFailure: boolean;
+		upshiftSteps: number;
+		readOnlyThreshold: number;
+		holdOnMutating: boolean;
+		downshiftOnNoTools: boolean;
+		aggressiveReadOnlyDownshift: boolean;
+		downshiftOnEmptyOutput: boolean;
+		upshiftOnMultipleTools: boolean;
+		upshiftOnMutatingSequence: boolean;
+		upshiftOnLargeOutput: boolean;
+		upshiftOnConsecutiveFailures: number;
+		downshiftOnConsecutiveSuccesses: number;
+	},
+	signals: ContextSignals = {
+		toolCount: 0,
+		mutatingCount: 0,
+		readOnlyCount: 0,
+		totalBytes: 0,
+		hasEmptyOutput: false,
+		consecutiveFailures: 0,
+		consecutiveSuccesses: 0,
 	},
 ): { level: Level; source: string } {
 	const base = isLevel(request.thinkingLevel) ? request.thinkingLevel : "medium";
@@ -210,35 +277,70 @@ export function resolveLevel(
 	const floor = levelIndex(config.minLevel) >= levelIndex("minimal") ? config.minLevel : "minimal";
 	const ceiling = config.maxLevel;
 
-	const clamp = (level: Level): Level => clampLevel(level, floor, ceiling, base);
-
 	if (request.reason === "user") return { level: base, source: "base" };
 	if (request.reason === "retry") return { level: base, source: "retry" };
 	if (request.reason === "direct") {
-		const level = clamp(config.directLevel);
+		const level = clampLevel(config.directLevel, floor, ceiling, base);
 		return { level, source: "direct" };
 	}
 
 	// continuation
 	const results = toolResultsSinceLastUser(request.messages);
-	const kind = continuationKind(results);
+	const kind = continuationKind(results, config.readOnlyThreshold);
+
+	let downshift = 0;
+	let upshift = 0;
 
 	if (kind === "read-only") {
-		if (!config.downshiftContinuations) return { level: base, source: "held" };
-		const down = stepLevel(base, -1, floor, ceiling);
-		return { level: down, source: "downshift" };
+		if (config.downshiftContinuations) {
+			downshift += config.downshiftSteps;
+			if (
+				config.aggressiveReadOnlyDownshift &&
+				signals.readOnlyCount <= 2 &&
+				signals.totalBytes < config.readOnlyThreshold
+			) {
+				downshift += config.downshiftSteps;
+			}
+			if (config.downshiftOnEmptyOutput && signals.hasEmptyOutput) {
+				downshift += 1;
+			}
+		}
 	}
 
 	if (kind === "failed") {
-		if (config.upshiftOnFailure) {
-			const up = stepLevel(base, +1, floor, ceiling);
-			return { level: up, source: "upshift" };
+		if (config.upshiftOnFailure) upshift += config.upshiftSteps;
+		if (
+			config.upshiftOnConsecutiveFailures > 0 &&
+			signals.consecutiveFailures >= config.upshiftOnConsecutiveFailures
+		) {
+			upshift += 1;
 		}
-		return { level: base, source: "held" };
 	}
 
-	if (kind === "mutating") return { level: base, source: "held" };
+	if (kind === "mutating") {
+		if (config.upshiftOnMutatingSequence && signals.mutatingCount >= 2) upshift += 1;
+		if (config.upshiftOnMultipleTools && signals.toolCount >= 3) upshift += 1;
+		if (!config.holdOnMutating) downshift += config.downshiftSteps;
+	}
 
-	// unknown tool / no results
-	return { level: base, source: "base" };
+	if (kind === "unknown") {
+		if (config.downshiftOnNoTools && signals.toolCount === 0) downshift += 1;
+		if (config.upshiftOnLargeOutput && signals.totalBytes >= config.readOnlyThreshold) upshift += 1;
+	}
+
+	if (
+		config.downshiftOnConsecutiveSuccesses > 0 &&
+		signals.consecutiveSuccesses >= config.downshiftOnConsecutiveSuccesses
+	) {
+		downshift += 1;
+	}
+
+	const netSteps = upshift - downshift;
+	if (netSteps === 0) {
+		// No net move: "held" when tool results existed, "base" when they did not.
+		const source = kind === "unknown" ? "base" : "held";
+		return { level: base, source };
+	}
+	const level = stepLevel(base, netSteps, floor, ceiling);
+	return { level, source: netSteps > 0 ? "upshift" : "downshift" };
 }

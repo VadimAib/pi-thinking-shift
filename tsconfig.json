@@ -14,5 +14,5 @@
 		"allowImportingTsExtensions": true,
 		"types": ["node"]
 	},
-	"include": ["src", ".dev/test"]
+	"include": ["pi-thinking-shift", ".dev/test"]
 }

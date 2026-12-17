@@ -20,8 +20,32 @@ export interface Config {
 	directLevel: Level;
 	/** Step down after read-only tool results. */
 	downshiftContinuations: boolean;
+	/** How many levels to step down on read-only continuation. */
+	downshiftSteps: number;
 	/** Step up after a stack trace or non-zero bash exit. */
 	upshiftOnFailure: boolean;
+	/** How many levels to step up on failure. */
+	upshiftSteps: number;
+	/** Bytes above which read-only output is treated as "large" (not auto-downshifted). */
+	readOnlyThreshold: number;
+	/** Stay on base level when mutating tools ran. If false, apply downshift even then. */
+	holdOnMutating: boolean;
+	/** Downshift when no tools ran in the previous turn (plain chat). */
+	downshiftOnNoTools: boolean;
+	/** Extra downshift when only 1–2 small read-only tools ran (simple lookup). */
+	aggressiveReadOnlyDownshift: boolean;
+	/** Downshift when tool output is empty. */
+	downshiftOnEmptyOutput: boolean;
+	/** Upshift when multiple distinct tools ran in one turn. */
+	upshiftOnMultipleTools: boolean;
+	/** Upshift when multiple mutating tools ran in one turn. */
+	upshiftOnMutatingSequence: boolean;
+	/** Upshift when read-only output is large (lots of context to reason over). */
+	upshiftOnLargeOutput: boolean;
+	/** Upshift after N consecutive failures (0 = disabled). */
+	upshiftOnConsecutiveFailures: number;
+	/** Downshift after N consecutive successes (0 = disabled). */
+	downshiftOnConsecutiveSuccesses: number;
 	/** Show the last routing decision in the status line. */
 	showStatus: boolean;
 	/** Write defaultProvider/defaultModel when defaultModel is unset. */
@@ -35,7 +59,19 @@ export const DEFAULT_CONFIG: Config = {
 	maxLevel: "max",
 	directLevel: "low",
 	downshiftContinuations: true,
+	downshiftSteps: 1,
 	upshiftOnFailure: false,
+	upshiftSteps: 1,
+	readOnlyThreshold: 32 * 1024,
+	holdOnMutating: true,
+	downshiftOnNoTools: false,
+	aggressiveReadOnlyDownshift: false,
+	downshiftOnEmptyOutput: false,
+	upshiftOnMultipleTools: false,
+	upshiftOnMutatingSequence: false,
+	upshiftOnLargeOutput: false,
+	upshiftOnConsecutiveFailures: 0,
+	downshiftOnConsecutiveSuccesses: 0,
 	showStatus: true,
 	autoActivate: true,
 	followModelSwitch: true,
@@ -66,6 +102,10 @@ function asBoolean(value: unknown, fallback: boolean): boolean {
 	return typeof value === "boolean" ? value : fallback;
 }
 
+function asNumber(value: unknown, fallback: number): number {
+	return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
 /** Merge a parsed JSON object over the defaults. Unknown fields are ignored, bad values replaced. */
 export function normalizeConfig(raw: unknown): Config {
 	const root = asRecord(raw);
@@ -74,7 +114,19 @@ export function normalizeConfig(raw: unknown): Config {
 		maxLevel: asLevel(root.maxLevel, DEFAULT_CONFIG.maxLevel),
 		directLevel: asLevel(root.directLevel, DEFAULT_CONFIG.directLevel),
 		downshiftContinuations: asBoolean(root.downshiftContinuations, DEFAULT_CONFIG.downshiftContinuations),
+		downshiftSteps: asNumber(root.downshiftSteps, DEFAULT_CONFIG.downshiftSteps),
 		upshiftOnFailure: asBoolean(root.upshiftOnFailure, DEFAULT_CONFIG.upshiftOnFailure),
+		upshiftSteps: asNumber(root.upshiftSteps, DEFAULT_CONFIG.upshiftSteps),
+		readOnlyThreshold: asNumber(root.readOnlyThreshold, DEFAULT_CONFIG.readOnlyThreshold),
+		holdOnMutating: asBoolean(root.holdOnMutating, DEFAULT_CONFIG.holdOnMutating),
+		downshiftOnNoTools: asBoolean(root.downshiftOnNoTools, DEFAULT_CONFIG.downshiftOnNoTools),
+		aggressiveReadOnlyDownshift: asBoolean(root.aggressiveReadOnlyDownshift, DEFAULT_CONFIG.aggressiveReadOnlyDownshift),
+		downshiftOnEmptyOutput: asBoolean(root.downshiftOnEmptyOutput, DEFAULT_CONFIG.downshiftOnEmptyOutput),
+		upshiftOnMultipleTools: asBoolean(root.upshiftOnMultipleTools, DEFAULT_CONFIG.upshiftOnMultipleTools),
+		upshiftOnMutatingSequence: asBoolean(root.upshiftOnMutatingSequence, DEFAULT_CONFIG.upshiftOnMutatingSequence),
+		upshiftOnLargeOutput: asBoolean(root.upshiftOnLargeOutput, DEFAULT_CONFIG.upshiftOnLargeOutput),
+		upshiftOnConsecutiveFailures: asNumber(root.upshiftOnConsecutiveFailures, DEFAULT_CONFIG.upshiftOnConsecutiveFailures),
+		downshiftOnConsecutiveSuccesses: asNumber(root.downshiftOnConsecutiveSuccesses, DEFAULT_CONFIG.downshiftOnConsecutiveSuccesses),
 		showStatus: asBoolean(root.showStatus, DEFAULT_CONFIG.showStatus),
 		autoActivate: asBoolean(root.autoActivate, DEFAULT_CONFIG.autoActivate),
 		followModelSwitch: asBoolean(root.followModelSwitch, DEFAULT_CONFIG.followModelSwitch),

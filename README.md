@@ -3,7 +3,7 @@
 Deterministic per-request thinking-level routing for Pi. The user selects a base level; the
 extension adjusts it per request with fixed rules. No model, no network, no download.
 
-Status: implemented (v0.1.0). Specification: see `.dev/DESIGN.md` (development document, not published).
+Status: implemented (v0.2.0). Specification: see `.dev/DESIGN.md` (development document, not published).
 
 Repository: <https://github.com/VadimAib/pi-thinking-shift>
 
@@ -23,18 +23,20 @@ The base is changed with shift+tab or `/thinking`. There is no classifier and no
 
 The extension registers the virtual model `auto/effort` ("Auto (thinking level)") advertising all
 levels `off`…`max`. Pi passes each request through `route()`, which resolves a thinking level from
-fixed rules:
+fixed rules.
+
+### Base rules (always on)
 
 | Reason | Evidence | Level | Source |
 |--------|----------|-------|--------|
 | `user` | — | base | `base` |
 | `retry` | — | base | `retry` |
-| `continuation` | read-only, small output (< 32 KB) | base − 1 | `downshift` |
-| `continuation` | read-only, large output (≥ 32 KB) | base | `held` |
+| `continuation` | read-only, total output < `readOnlyThreshold` (32 KB) | base − `downshiftSteps` | `downshift` |
+| `continuation` | read-only, total output ≥ `readOnlyThreshold` | base | `held` |
 | `continuation` | edit/write/bash/patch | base | `held` |
 | `continuation` | failed (isError, stack trace, exit code ≠ 0) | base | `held` |
-| `continuation` | failed + `upshiftOnFailure` | base + 1 | `upshift` |
-| `continuation` | unknown / no results | base | `base` |
+| `continuation` | failed + `upshiftOnFailure` | base + `upshiftSteps` | `upshift` |
+| `continuation` | unknown tool / no results | base | `base` |
 | `direct` | — | clamp(directLevel) | `direct` |
 | any | `base === "off"` | `off` | `off` |
 
@@ -43,6 +45,27 @@ ratchet down. Five reads give `base − 1` five times, not `base → minimal →
 
 The effective floor for `base > off` is the higher of `minLevel` and `"minimal"`, so the extension
 never auto-lowers to `off`.
+
+### Adaptive rules (opt-in, all off by default)
+
+Each flag adds a deterministic downshift or upshift on top of the base rules. All shifts are summed
+and clamped into `[floor, ceiling]`; the final level is `base + upshift − downshift`.
+
+| Flag | Default | Trigger | Effect |
+|------|---------|---------|--------|
+| `downshiftOnNoTools` | `false` | continuation with no tool results (plain chat) | −1 |
+| `aggressiveReadOnlyDownshift` | `false` | read-only with ≤ 2 tools and small output (simple lookup) | −`downshiftSteps` extra |
+| `downshiftOnEmptyOutput` | `false` | any tool result with empty output | −1 |
+| `upshiftOnMultipleTools` | `false` | ≥ 3 tool results in one turn | +1 |
+| `upshiftOnMutatingSequence` | `false` | ≥ 2 mutating tool results in one turn | +1 |
+| `upshiftOnLargeOutput` | `false` | read-only output ≥ `readOnlyThreshold` | +1 |
+| `upshiftOnConsecutiveFailures` | `0` (off) | N consecutive failed turns | +1 |
+| `downshiftOnConsecutiveSuccesses` | `0` (off) | N consecutive successful turns | −1 |
+
+`holdOnMutating: false` also downshifts on mutating turns instead of holding at base.
+
+Defaults keep the original v0.1.0 behavior; enabling the flags makes the router react to more
+situations. A worked comparison is in `.dev/demo-routing.mjs` (see [Testing](#testing)).
 
 ## Config
 
@@ -55,23 +78,47 @@ Missing or invalid files fall back to defaults; a broken file never stops pi fro
   "maxLevel": "max",
   "directLevel": "low",
   "downshiftContinuations": true,
+  "downshiftSteps": 1,
   "upshiftOnFailure": false,
+  "upshiftSteps": 1,
+  "readOnlyThreshold": 32768,
+  "holdOnMutating": true,
+  "downshiftOnNoTools": false,
+  "aggressiveReadOnlyDownshift": false,
+  "downshiftOnEmptyOutput": false,
+  "upshiftOnMultipleTools": false,
+  "upshiftOnMutatingSequence": false,
+  "upshiftOnLargeOutput": false,
+  "upshiftOnConsecutiveFailures": 0,
+  "downshiftOnConsecutiveSuccesses": 0,
   "showStatus": true,
   "autoActivate": true,
   "followModelSwitch": true
 }
 ```
 
-| Key | Meaning |
-|-----|---------|
-| `minLevel` | Floor for automatic adjustments. Effective floor is the higher of this and `"minimal"` when `base > off`. |
-| `maxLevel` | Ceiling for automatic adjustments. |
-| `directLevel` | Level for compaction / extension calls, clamped into [floor, ceiling]. |
-| `downshiftContinuations` | Step down after read-only tool results. |
-| `upshiftOnFailure` | Step up after a stack trace or non-zero bash exit. |
-| `showStatus` | Show the last routing decision in the status line. |
-| `autoActivate` | Write `defaultProvider`/`defaultModel` when `defaultModel` is unset. |
-| `followModelSwitch` | Treat a physical model picked in `/model` as the routing target. |
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `minLevel` | `"off"` | Floor for automatic adjustments. Effective floor is the higher of this and `"minimal"` when `base > off`. |
+| `maxLevel` | `"max"` | Ceiling for automatic adjustments. |
+| `directLevel` | `"low"` | Level for compaction / extension calls, clamped into [floor, ceiling]. |
+| `downshiftContinuations` | `true` | Step down after read-only tool results. |
+| `downshiftSteps` | `1` | How many levels a read-only downshift moves. |
+| `upshiftOnFailure` | `false` | Step up after a stack trace or non-zero bash exit. |
+| `upshiftSteps` | `1` | How many levels a failure upshift moves. |
+| `readOnlyThreshold` | `32768` | Bytes above which read-only output counts as "large" (held, not downshifted). |
+| `holdOnMutating` | `true` | Hold at base when mutating tools ran. `false` downshifts instead. |
+| `downshiftOnNoTools` | `false` | Downshift when no tools ran in the previous turn. |
+| `aggressiveReadOnlyDownshift` | `false` | Extra downshift for 1–2 small read-only tools. |
+| `downshiftOnEmptyOutput` | `false` | Downshift when a tool returned empty output. |
+| `upshiftOnMultipleTools` | `false` | Upshift when ≥ 3 tools ran in one turn. |
+| `upshiftOnMutatingSequence` | `false` | Upshift when ≥ 2 mutating tools ran in one turn. |
+| `upshiftOnLargeOutput` | `false` | Upshift when read-only output exceeds `readOnlyThreshold`. |
+| `upshiftOnConsecutiveFailures` | `0` | Upshift after N consecutive failed turns (`0` disables). |
+| `downshiftOnConsecutiveSuccesses` | `0` | Downshift after N consecutive successful turns (`0` disables). |
+| `showStatus` | `true` | Show the last routing decision in the status line. |
+| `autoActivate` | `true` | Write `defaultProvider`/`defaultModel` when `defaultModel` is unset. |
+| `followModelSwitch` | `true` | Treat a physical model picked in `/model` as the routing target. |
 
 ## Status line
 
@@ -89,6 +136,9 @@ pi install npm:pi-thinking-shift
 Then select **"Auto (thinking level)"** in `/model`, or set `defaultProvider: "auto"` and
 `defaultModel: "effort"` in `settings.json`. `autoActivate` writes the default only when
 `defaultModel` is unset, so an existing real-model default is left alone.
+
+The package declares its extension entry as `./pi-thinking-shift/index.ts`, so Pi shows the
+extension as `pi-thinking-shift` in the startup header (not as a bare folder name).
 
 If you previously used `pi-thinking-auto-level`, uninstall it first:
 
@@ -116,11 +166,22 @@ pi> /thinking-shift reload
 pi> /thinking-shift probe
 ```
 
+`probe` prints the config path, level bounds, step sizes, threshold, `holdOnMutating`, and the
+state of every adaptive flag.
+
 ## Testing
 
 ```bash
 npm run typecheck   # tsc --noEmit
-npm test            # vitest --run (60 tests)
+npm test            # vitest --run (85 tests)
+```
+
+Routing demo — compares the default config with all adaptive flags enabled:
+
+```bash
+npx esbuild pi-thinking-shift/rules.ts --bundle --format=esm \
+  --outfile=.dev/out/demo.mjs --log-level=error
+node .dev/demo-routing.mjs
 ```
 
 ## File layout
@@ -129,19 +190,20 @@ npm test            # vitest --run (60 tests)
 F:\pi-thinking-shift\
   package.json
   tsconfig.json
-  src/
+  pi-thinking-shift/
     index.ts      # extension: virtual model, model pick, status
-    rules.ts      # pure functions: resolveLevel, offset, continuationKind, bashExitCode
+    rules.ts      # pure functions: resolveLevel, computeSignals, continuationKind, bashExitCode
     config.ts     # load/normalize config
-  test/
-    rules.test.ts
-    config.test.ts
-  .dev/probe/
-    index.ts      # probe that verified Pi API facts
-    RESULTS.md    # raw log excerpts
-  .dev/DESIGN.md       # specification
-  .dev/PROMPT.md       # implementation handoff prompt
+  .dev/
+    test/
+      rules.test.ts
+      config.test.ts
+    demo-routing.mjs   # before/after routing comparison
+    DESIGN.md          # specification
+    adr/               # architecture decision records
+    scratch/           # session logs (agent-facing, gitignored)
   README.md       # this file
+  CHANGELOG.md
 ```
 
 No runtime dependencies. `@earendil-works/pi-coding-agent` is a peer/dev dependency.
@@ -158,4 +220,4 @@ MIT — see [LICENSE](LICENSE).
 
 ---
 
-Last updated: 2026-12-17, v0.1.0
+Last updated: 2026-12-17, v0.2.0

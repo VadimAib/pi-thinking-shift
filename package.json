@@ -1,6 +1,6 @@
 {
   "name": "pi-thinking-shift",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Deterministic per-request thinking-level routing for Pi. No model, no network, no download.",
   "type": "module",
   "license": "MIT",
@@ -14,9 +14,9 @@
     "url": "https://github.com/VadimAib/pi-thinking-shift/issues"
   },
   "keywords": ["pi-package", "pi-extension", "pi", "thinking", "reasoning"],
-  "files": ["src", "README.md", "LICENSE"],
+  "files": ["pi-thinking-shift", "README.md", "CHANGELOG.md", "LICENSE"],
   "pi": {
-    "extensions": ["./src/index.ts"]
+    "extensions": ["./pi-thinking-shift/index.ts"]
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -26,9 +26,9 @@
     "@earendil-works/pi-coding-agent": "*"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "file:F:/pi-thinking-auto-level/node_modules/@earendil-works/pi-coding-agent",
-    "@earendil-works/pi-ai": "file:F:/pi-thinking-auto-level/node_modules/@earendil-works/pi-ai",
-    "@earendil-works/pi-agent-core": "file:F:/pi-thinking-auto-level/node_modules/@earendil-works/pi-agent-core",
+    "@earendil-works/pi-agent-core": "^1.10.0",
+    "@earendil-works/pi-ai": "^1.10.0",
+    "@earendil-works/pi-coding-agent": "^1.10.0",
     "@types/node": "^24.0.0",
     "typescript": "^5.9.0",
     "vitest": "^3.2.0"
