@@ -3,6 +3,20 @@
 All notable changes to this project are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [SemVer](https://semver.org/).
 
+## [0.2.1] — 2026-12-17
+
+### Fixed
+
+- `supportedLevels`: модель с `reasoning: true`, но без ни одного уровня мышления выше `off`
+  в `thinkingLevelMap` теперь трактуется как не思考щая — роутер всегда диспатчит `off`.
+  Ранее такая модель могла получить `low`/`medium`/`high`, потому что `undefined` в карте
+  для не-xhigh/max уровней означало "поддерживается".
+
+### Changed
+
+- `supportedLevels` перенесён из `index.ts` в `rules.ts` как чистая экспортируемая функция
+  (легче тестировать).
+
 ## [0.2.0] — 2026-12-17
 
 ### Added

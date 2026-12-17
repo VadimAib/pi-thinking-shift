@@ -8,6 +8,8 @@
  * See DESIGN.md §4 for the rule table.
  */
 
+import type { Api, Model } from "@earendil-works/pi-ai";
+
 /** Every thinking level Pi knows, weakest first. */
 export const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
@@ -76,6 +78,25 @@ export function snapToSupported(level: Level, supported: readonly Level[]): Leve
 		}
 	}
 	return best;
+}
+
+/**
+ * Thinking levels the physical model actually supports, filtered to known levels.
+ *
+ * A model may claim `reasoning: true` while advertising no usable levels above
+ * `off`. If only `"off"` survives the filter, treat it as non-thinking.
+ */
+export function supportedLevels(model: Model<Api>): Level[] {
+	if (!model.reasoning) return ["off"];
+	const map = (model as { thinkingLevelMap?: Record<string, string | null | undefined> }).thinkingLevelMap;
+	const levels = LEVELS.filter((level) => {
+		const mapped = map?.[level];
+		if (mapped === null) return false;
+		if (level === "xhigh" || level === "max") return mapped !== undefined;
+		return true;
+	});
+	if (levels.every((level) => level === "off")) return ["off"];
+	return levels;
 }
 
 /** A tool result the router looks at. Mirrors the fields of pi's `ToolResultMessage`. */

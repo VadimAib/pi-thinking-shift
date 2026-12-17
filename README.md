@@ -3,7 +3,7 @@
 Deterministic per-request thinking-level routing for Pi. The user selects a base level; the
 extension adjusts it per request with fixed rules. No model, no network, no download.
 
-Status: implemented (v0.2.0). Specification: see `.dev/DESIGN.md` (development document, not published).
+Status: implemented (v0.2.1). Specification: see `.dev/DESIGN.md` (development document, not published).
 
 Repository: <https://github.com/VadimAib/pi-thinking-shift>
 
@@ -226,4 +226,4 @@ MIT — see [LICENSE](LICENSE).
 
 ---
 
-Last updated: 2026-12-17, v0.2.0
+Last updated: 2026-12-17, v0.2.1

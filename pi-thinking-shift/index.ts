@@ -29,6 +29,7 @@ import {
 	isLevel,
 	resolveLevel,
 	snapToSupported,
+	supportedLevels,
 	toolResultsSinceLastUser,
 } from "./rules.ts";
 import { agentDir, loadConfig, type Config } from "./config.ts";
@@ -75,18 +76,7 @@ function isPhysical(model: Model<Api>): boolean {
 /** Levels the virtual model advertises for selection. */
 const SELECTABLE_LEVELS: readonly Level[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
-/** Thinking levels the physical model actually supports, filtered to known levels. */
-function supportedLevels(model: Model<Api>): Level[] {
-	if (!model.reasoning) return ["off"];
-	const map = (model as { thinkingLevelMap?: Record<string, string | null | undefined> }).thinkingLevelMap;
-	const levels = SELECTABLE_LEVELS.filter((level) => {
-		const mapped = map?.[level];
-		if (mapped === null) return false;
-		if (level === "xhigh" || level === "max") return mapped !== undefined;
-		return true;
-	});
-	return levels.length > 0 ? levels : ["off"];
-}
+
 
 /** Snap the resolved level to the closest level the model supports. */
 function toThinkingLevel(level: Level, model: Model<Api>): ModelThinkingLevel {
