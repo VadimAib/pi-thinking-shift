@@ -1,6 +1,6 @@
 {
   "name": "pi-thinking-shift",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Deterministic per-request thinking-level routing for Pi. No model, no network, no download.",
   "type": "module",
   "license": "MIT",
@@ -19,7 +19,7 @@
     "extensions": ["./pi-thinking-shift/index.ts"]
   },
   "scripts": {
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit -p .dev/tsconfig.json",
     "test": "vitest --run --root .dev"
   },
   "peerDependencies": {

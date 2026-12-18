@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Level } from "./rules.ts";
+import { levelIndex } from "./rules.ts";
 
 export const CONFIG_FILE_NAME = "pi-thinking-shift.json";
 
@@ -54,6 +55,10 @@ export interface Config {
 	defaultToEffort: boolean;
 	/** Treat a physical model picked in /model as the routing target. */
 	followModelSwitch: boolean;
+	/** Master switch: when false, the extension dispatches `base` unchanged on every request. */
+	enabled: boolean;
+	/** Bash command prefixes treated as read-only (e.g. `git status`, `ls`, `cat`). */
+	bashReadOnlyPatterns: string[];
 }
 
 export const DEFAULT_CONFIG: Config = {
@@ -78,6 +83,8 @@ export const DEFAULT_CONFIG: Config = {
 	autoActivate: true,
 	defaultToEffort: false,
 	followModelSwitch: true,
+	enabled: true,
+	bashReadOnlyPatterns: [],
 };
 
 /** The agent directory pi uses: `$PI_CODING_AGENT_DIR`, else `~/.pi/agent`. */
@@ -106,21 +113,34 @@ function asBoolean(value: unknown, fallback: boolean): boolean {
 }
 
 function asNumber(value: unknown, fallback: number): number {
-	return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+	if (typeof value === "number" && Number.isFinite(value)) return value;
+	return fallback;
+}
+
+/** Non-negative integer, fallback if negative or non-integer. */
+function asCount(value: unknown, fallback: number): number {
+	const n = asNumber(value, fallback);
+	return Number.isInteger(n) && n >= 0 ? n : fallback;
+}
+
+/** Ensure `minLevel` <= `maxLevel`; if violated, reset both to defaults. */
+function levelOrder(config: Config): Config {
+	if (levelIndex(config.minLevel) <= levelIndex(config.maxLevel)) return config;
+	return { ...config, minLevel: DEFAULT_CONFIG.minLevel, maxLevel: DEFAULT_CONFIG.maxLevel };
 }
 
 /** Merge a parsed JSON object over the defaults. Unknown fields are ignored, bad values replaced. */
 export function normalizeConfig(raw: unknown): Config {
 	const root = asRecord(raw);
-	return {
+	const merged: Config = {
 		minLevel: asLevel(root.minLevel, DEFAULT_CONFIG.minLevel),
 		maxLevel: asLevel(root.maxLevel, DEFAULT_CONFIG.maxLevel),
 		directLevel: asLevel(root.directLevel, DEFAULT_CONFIG.directLevel),
 		downshiftContinuations: asBoolean(root.downshiftContinuations, DEFAULT_CONFIG.downshiftContinuations),
-		downshiftSteps: asNumber(root.downshiftSteps, DEFAULT_CONFIG.downshiftSteps),
+		downshiftSteps: asCount(root.downshiftSteps, DEFAULT_CONFIG.downshiftSteps),
 		upshiftOnFailure: asBoolean(root.upshiftOnFailure, DEFAULT_CONFIG.upshiftOnFailure),
-		upshiftSteps: asNumber(root.upshiftSteps, DEFAULT_CONFIG.upshiftSteps),
-		readOnlyThreshold: asNumber(root.readOnlyThreshold, DEFAULT_CONFIG.readOnlyThreshold),
+		upshiftSteps: asCount(root.upshiftSteps, DEFAULT_CONFIG.upshiftSteps),
+		readOnlyThreshold: asCount(root.readOnlyThreshold, DEFAULT_CONFIG.readOnlyThreshold),
 		holdOnMutating: asBoolean(root.holdOnMutating, DEFAULT_CONFIG.holdOnMutating),
 		downshiftOnNoTools: asBoolean(root.downshiftOnNoTools, DEFAULT_CONFIG.downshiftOnNoTools),
 		aggressiveReadOnlyDownshift: asBoolean(root.aggressiveReadOnlyDownshift, DEFAULT_CONFIG.aggressiveReadOnlyDownshift),
@@ -128,13 +148,18 @@ export function normalizeConfig(raw: unknown): Config {
 		upshiftOnMultipleTools: asBoolean(root.upshiftOnMultipleTools, DEFAULT_CONFIG.upshiftOnMultipleTools),
 		upshiftOnMutatingSequence: asBoolean(root.upshiftOnMutatingSequence, DEFAULT_CONFIG.upshiftOnMutatingSequence),
 		upshiftOnLargeOutput: asBoolean(root.upshiftOnLargeOutput, DEFAULT_CONFIG.upshiftOnLargeOutput),
-		upshiftOnConsecutiveFailures: asNumber(root.upshiftOnConsecutiveFailures, DEFAULT_CONFIG.upshiftOnConsecutiveFailures),
-		downshiftOnConsecutiveSuccesses: asNumber(root.downshiftOnConsecutiveSuccesses, DEFAULT_CONFIG.downshiftOnConsecutiveSuccesses),
+		upshiftOnConsecutiveFailures: asCount(root.upshiftOnConsecutiveFailures, DEFAULT_CONFIG.upshiftOnConsecutiveFailures),
+		downshiftOnConsecutiveSuccesses: asCount(root.downshiftOnConsecutiveSuccesses, DEFAULT_CONFIG.downshiftOnConsecutiveSuccesses),
 		showStatus: asBoolean(root.showStatus, DEFAULT_CONFIG.showStatus),
 		autoActivate: asBoolean(root.autoActivate, DEFAULT_CONFIG.autoActivate),
 		defaultToEffort: asBoolean(root.defaultToEffort, DEFAULT_CONFIG.defaultToEffort),
 		followModelSwitch: asBoolean(root.followModelSwitch, DEFAULT_CONFIG.followModelSwitch),
+		enabled: asBoolean(root.enabled, DEFAULT_CONFIG.enabled),
+		bashReadOnlyPatterns: Array.isArray(root.bashReadOnlyPatterns)
+			? root.bashReadOnlyPatterns.filter((p): p is string => typeof p === "string")
+			: DEFAULT_CONFIG.bashReadOnlyPatterns,
 	};
+	return levelOrder(merged);
 }
 
 export interface LoadConfigResult {

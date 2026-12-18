@@ -1,0 +1,7 @@
+.dev/
+.github/
+tsconfig.json
+TODO.md
+AGENTS.md
+node_modules/
+.pi/

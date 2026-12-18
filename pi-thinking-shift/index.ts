@@ -25,6 +25,7 @@ import {
 	clampLevel,
 	computeSignals,
 	ContextSignals,
+	LEVELS,
 	Level,
 	isLevel,
 	resolveLevel,
@@ -74,7 +75,7 @@ function isPhysical(model: Model<Api>): boolean {
 }
 
 /** Levels the virtual model advertises for selection. */
-const SELECTABLE_LEVELS: readonly Level[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const SELECTABLE_LEVELS: readonly Level[] = LEVELS;
 
 
 
@@ -164,7 +165,7 @@ export default function (pi: ExtensionAPI) {
 			settings.defaultModel = MODEL_ID;
 			const temp = `${path}.${process.pid}.tmp`;
 			try {
-				writeFileSync(temp, JSON.stringify(settings));
+				writeFileSync(temp, JSON.stringify(settings, null, 2));
 				const current = readSettings();
 				if (current && typeof current.defaultModel === "string" &&
 					current.defaultModel === MODEL_ID &&
@@ -186,7 +187,7 @@ export default function (pi: ExtensionAPI) {
 		settings.defaultModel = MODEL_ID;
 		const temp = `${path}.${process.pid}.tmp`;
 		try {
-			writeFileSync(temp, JSON.stringify(settings));
+			writeFileSync(temp, JSON.stringify(settings, null, 2));
 			const current = readSettings();
 			if (current && hasDefault(current)) {
 				try {
@@ -219,17 +220,27 @@ export default function (pi: ExtensionAPI) {
 
 			// No model available to route to.
 			if (!model) {
+				runtime.lastError = undefined;
 				showStatus(ctx, "off", base, "no-thinking", {} as Model<Api>);
 				return { model: {} as Model<Api>, thinkingLevel: "off", state: request.state };
 			}
 
 			// Model without thinking: off for every request.
 			if (!model.reasoning) {
+				runtime.lastError = undefined;
 				showStatus(ctx, "off", base, "no-thinking", model);
 				return { model, thinkingLevel: "off", state: request.state };
 			}
 
+			// Master switch: dispatch the user's base level unchanged.
+			if (!runtime.config.enabled) {
+				runtime.lastError = undefined;
+				showStatus(ctx, base, base, "base", model);
+				return { model, thinkingLevel: toThinkingLevel(base, model), state: request.state };
+			}
+
 			try {
+				runtime.lastError = undefined;
 				const prev = request.state as RouterState | undefined;
 				const prevFailures = prev?.consecutiveFailures ?? 0;
 				const prevSuccesses = prev?.consecutiveSuccesses ?? 0;
@@ -263,6 +274,7 @@ export default function (pi: ExtensionAPI) {
 					upshiftOnLargeOutput: runtime.config.upshiftOnLargeOutput,
 					upshiftOnConsecutiveFailures: runtime.config.upshiftOnConsecutiveFailures,
 					downshiftOnConsecutiveSuccesses: runtime.config.downshiftOnConsecutiveSuccesses,
+					bashReadOnlyPatterns: runtime.config.bashReadOnlyPatterns,
 				}, signals);
 
 				const state: RouterState = {
@@ -337,6 +349,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_start", (_event: unknown, ctx: ExtensionContext) => {
+		if (!runtime.config.enabled) return;
 		const active = ctx.model?.provider === PROVIDER && ctx.model?.id === MODEL_ID;
 		const activation = ensureDefaultModel(runtime.config.autoActivate);
 		if (activation === "written" || activation === "overridden") {
@@ -348,10 +361,6 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 		if (active || !runtime.config.autoActivate) return;
-		ctx.ui.notify(
-			`pi-thinking-shift: inactive — select "Auto (thinking level)" to enable per-request thinking levels.`,
-			"info",
-		);
 	});
 
 	pi.on("session_shutdown", async () => {

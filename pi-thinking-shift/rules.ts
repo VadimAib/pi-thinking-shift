@@ -109,20 +109,32 @@ export interface ToolOutcome {
 	hasStackTrace?: boolean;
 	/** Non-zero bash exit code parsed from the output text. Bash reports `isError: false`. */
 	exitCode?: number;
+	/** The shell command that produced this result (for `bash` tool results). */
+	command?: string;
+}
+
+/** A message from the request transcript that the router can inspect. */
+export interface ToolMessage {
+	role: string;
+	toolName?: string;
+	isError?: boolean;
+	content?: unknown;
+	toolCallId?: string;
+	command?: string;
 }
 
 export type ContinuationKind = "read-only" | "mutating" | "failed" | "unknown";
 
-/** Approximate byte size of a tool result's text content. */
+/** Approximate byte size of a tool result's text content (UTF-8). */
 function estimateOutputBytes(content: unknown): number {
-	if (typeof content === "string") return content.length;
+	if (typeof content === "string") return Buffer.byteLength(content, "utf8");
 	if (!Array.isArray(content)) return 0;
 	let total = 0;
 	for (const block of content) {
-		if (typeof block === "string") total += block.length;
+		if (typeof block === "string") total += Buffer.byteLength(block, "utf8");
 		else if (block && typeof block === "object" && "text" in block) {
 			const text = (block as { text?: unknown }).text;
-			if (typeof text === "string") total += text.length;
+			if (typeof text === "string") total += Buffer.byteLength(text, "utf8");
 		}
 	}
 	return total;
@@ -146,19 +158,36 @@ export function bashExitCode(text: string): number | undefined {
  * A bash result with a non-zero exit code counts as failed even though
  * pi sets `isError: false` for bash.
  *
+ * Bash is normally mutating, but commands matching `bashReadOnlyPatterns`
+ * (e.g. `git status`, `ls`, `cat`) are treated as read-only.
+ *
  * @param threshold - bytes above which read-only output is treated as "large"
  * (and therefore `unknown`, not `read-only`).
+ * @param bashReadOnlyPatterns - command prefixes treated as read-only for `bash`.
  */
 export function continuationKind(
 	results: readonly ToolOutcome[],
 	threshold: number = DEFAULT_READ_ONLY_THRESHOLD,
+	bashReadOnlyPatterns: ReadonlySet<string> = new Set(),
 ): ContinuationKind {
 	if (results.length === 0) return "unknown";
 	if (results.some((result) => result.isError)) return "failed";
 	if (results.some((result) => result.hasStackTrace)) return "failed";
 	if (results.some((result) => result.exitCode !== undefined && result.exitCode !== 0)) return "failed";
-	if (results.some((result) => MUTATING_TOOLS.has(result.toolName))) return "mutating";
-	const allReadOnly = results.every((result) => READ_ONLY_TOOLS.has(result.toolName));
+
+	const isReadOnlyResult = (result: ToolOutcome): boolean => {
+		if (READ_ONLY_TOOLS.has(result.toolName)) return true;
+		if (result.toolName === "bash" && result.command && bashReadOnlyPatterns.size > 0) {
+			const cmd = result.command.trim();
+			for (const pattern of bashReadOnlyPatterns) {
+				if (cmd.startsWith(pattern)) return true;
+			}
+		}
+		return false;
+	};
+
+	if (results.some((result) => !isReadOnlyResult(result))) return "mutating";
+	const allReadOnly = results.every((result) => isReadOnlyResult(result));
 	if (!allReadOnly) return "unknown";
 	const totalBytes = results.reduce((sum, r) => sum + (r.outputBytes ?? 0), 0);
 	if (totalBytes >= threshold) return "unknown";
@@ -167,7 +196,7 @@ export function continuationKind(
 
 /** Tool results that arrived after the last user message. */
 export function toolResultsSinceLastUser(
-	messages: readonly { role: string; toolName?: string; isError?: boolean; content?: unknown }[],
+	messages: readonly ToolMessage[],
 ): ToolOutcome[] {
 	let start = 0;
 	for (let i = messages.length - 1; i >= 0; i--) {
@@ -176,6 +205,16 @@ export function toolResultsSinceLastUser(
 			break;
 		}
 	}
+
+	// Map toolCallId -> command for bash results, taken from the preceding toolCall.
+	const commands = new Map<string, string>();
+	for (let i = start; i < messages.length; i++) {
+		const msg = messages[i];
+		if (msg?.role === "toolCall" && msg.toolCallId && msg.command) {
+			commands.set(msg.toolCallId, msg.command);
+		}
+	}
+
 	const results: ToolOutcome[] = [];
 	for (let i = start; i < messages.length; i++) {
 		const message = messages[i];
@@ -188,12 +227,14 @@ export function toolResultsSinceLastUser(
 				.map((b) => (typeof b === "string" ? b : (b && typeof b === "object" && "text" in b ? String((b as { text?: unknown }).text ?? "") : "")))
 				.join("\n");
 		}
+		const command = message.toolCallId ? commands.get(message.toolCallId) : undefined;
 		results.push({
 			toolName: message.toolName,
 			isError: message.isError === true,
 			outputBytes: bytes,
 			hasStackTrace: hasStackTraceText(text),
 			exitCode: message.toolName === "bash" ? bashExitCode(text) : undefined,
+			command,
 		});
 	}
 	return results;
@@ -255,7 +296,7 @@ export function computeSignals(
 export interface RouteInput {
 	thinkingLevel: unknown;
 	reason: string;
-	messages: readonly { role: string; toolName?: string; isError?: boolean; content?: unknown }[];
+	messages: readonly ToolMessage[];
 }
 
 export function resolveLevel(
@@ -278,6 +319,7 @@ export function resolveLevel(
 		upshiftOnLargeOutput: boolean;
 		upshiftOnConsecutiveFailures: number;
 		downshiftOnConsecutiveSuccesses: number;
+		bashReadOnlyPatterns?: string[];
 	},
 	signals: ContextSignals = {
 		toolCount: 0,
@@ -307,7 +349,7 @@ export function resolveLevel(
 
 	// continuation
 	const results = toolResultsSinceLastUser(request.messages);
-	const kind = continuationKind(results, config.readOnlyThreshold);
+	const kind = continuationKind(results, config.readOnlyThreshold, new Set(config.bashReadOnlyPatterns ?? []));
 
 	let downshift = 0;
 	let upshift = 0;

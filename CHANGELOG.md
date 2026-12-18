@@ -3,19 +3,57 @@
 All notable changes to this project are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [SemVer](https://semver.org/).
 
+## [Unreleased] — 0.2.2
+
+### Added
+
+- `enabled` config flag (default `true`). When `false`, the extension dispatches the user's base
+  thinking level unchanged on every request — a master switch to disable the router without
+  editing minLevel/maxLevel.
+- `bashReadOnlyPatterns` config option (default `[]`). Bash commands whose text starts with one of
+  these prefixes (e.g. `git status`, `ls`, `cat`) are treated as read-only instead of mutating, so
+  plain inspection commands no longer block the read-only downshift.
+- CI workflow (`.github/workflows/ci.yml`): typecheck + tests on push and pull request.
+
+### Changed
+
+- `estimateOutputBytes` now counts UTF-8 bytes via `Buffer.byteLength(text, "utf8")` instead of
+  JavaScript `.length` (UTF-16 code units). Cyrillic, emoji and other multi-byte content no longer
+  misreport their size against `readOnlyThreshold`.
+- `normalizeConfig` validates `minLevel <= maxLevel`; if violated, both are reset to defaults.
+  Negative or non-integer numeric values (`downshiftSteps`, `upshiftSteps`, `readOnlyThreshold`,
+  `upshiftOnConsecutiveFailures`, `downshiftOnConsecutiveSuccesses`) fall back to their defaults.
+- `JSON.stringify(settings, null, 2)` writes `settings.json` with indentation instead of a single
+  line, preserving readability of the user's settings file.
+- `runtime.lastError` is cleared on every successful routing path instead of persisting across
+  sessions.
+- `SELECTABLE_LEVELS` is now an alias of `LEVELS` from `rules.ts` (no duplicated level list).
+- The empty `session_shutdown` handler was removed.
+
+### Fixed
+
+- Removed the noisy `pi-thinking-shift: inactive — select "Auto (thinking level)" to enable per-request
+  thinking levels.` startup notification. The extension activates automatically via `autoActivate` /
+  `defaultToEffort`, so the hint was extra noise on every session start.
+
+### Tests
+
+- 17 new unit tests (93 → 110): read-only `bash` pattern matching, UTF-8 byte counting
+  (ASCII/Cyrillic/emoji/mixed), bash command extraction from preceding `toolCall`, config validation
+  (`minLevel > maxLevel`, negative numbers, `enabled`, `bashReadOnlyPatterns`).
+
 ## [0.2.1] — 2026-12-17
 
 ### Fixed
 
-- `supportedLevels`: модель с `reasoning: true`, но без ни одного уровня мышления выше `off`
-  в `thinkingLevelMap` теперь трактуется как не思考щая — роутер всегда диспатчит `off`.
-  Ранее такая модель могла получить `low`/`medium`/`high`, потому что `undefined` в карте
-  для не-xhigh/max уровней означало "поддерживается".
+- `supportedLevels`: a model with `reasoning: true` but no thinking level above `off` in
+  `thinkingLevelMap` is now treated as non-thinking — the router always dispatches `off`.
+  Previously such a model could receive `low`/`medium`/`high`, because `undefined` in the map for
+  non-xhigh/max levels meant "supported".
 
 ### Changed
 
-- `supportedLevels` перенесён из `index.ts` в `rules.ts` как чистая экспортируемая функция
-  (легче тестировать).
+- `supportedLevels` moved from `index.ts` to `rules.ts` as a pure exported function (easier to test).
 
 ## [0.2.0] — 2026-12-17
 
