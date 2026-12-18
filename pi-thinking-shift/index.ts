@@ -20,7 +20,7 @@
 import { readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Api, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
-import type { ExtensionAPI, ExtensionContext, ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import {
 	clampLevel,
 	computeSignals,
@@ -76,8 +76,6 @@ function isPhysical(model: Model<Api>): boolean {
 
 /** Levels the virtual model advertises for selection. */
 const SELECTABLE_LEVELS: readonly Level[] = LEVELS;
-
-
 
 /** Snap the resolved level to the closest level the model supports. */
 function toThinkingLevel(level: Level, model: Model<Api>): ModelThinkingLevel {
@@ -361,10 +359,6 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 		if (active || !runtime.config.autoActivate) return;
-	});
-
-	pi.on("session_shutdown", async () => {
-		// Nothing to dispose (no local model, no network).
 	});
 
 	/**
