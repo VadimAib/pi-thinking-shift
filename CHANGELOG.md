@@ -3,9 +3,20 @@
 All notable changes to this project are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [SemVer](https://semver.org/).
 
-## [Unreleased] — 0.2.2
+## [Unreleased] — 0.3.0
 
 ### Added
+- `respectManualSelection` config flag (default `false`). When `true` and the user changed the level manually since the last dispatch, `continuation` holds at `base` instead of auto downshift/upshift (source `held`).
+- `holdOnLightReadOnly` config flag (default `false`). When `true`, read-only continuations that used only cheap view commands (`ls`/`grep`/`find`/`glob`/`cat` or read-only `bash`) hold at `base` instead of downshifting to `base − 1`. Heavy reading (`read` / `web_fetch`) still downshifts.
+- `router state` write-frequency optimization: `route()` emits a new `RouterState` object (and therefore a `pi.virtual-model-state` session entry) only when `lastLevel`, `consecutiveFailures`, `consecutiveSuccesses` or the per-turn `turnMin`/`turnMax` range actually change; `requests` is no longer bumped on every call.
+- Per-turn level range (`turnMin`…`turnMax`) tracked in router state and shown in the status line when the level changed more than once within a turn.
+- `pi.on("turn_end")` subscription: records `runtime.lastError` and updates consecutive failure/success counters even when no `retry` request follows.
+- Hot-reload of `pi-thinking-shift.json` in `route()` on mtime change — no `/thinking-shift reload` required.
+- `thinking-shift probe` now simulates the next `user` and `continuation` dispatch from recent session messages.
+- `.dev/test/route.test.ts`: integration tests for `route()` mocking `ExtensionAPI`, `ExtensionContext` and `ModelRouteRequest` (`user` → base, `continuation` read-only → base − 1, `off` → off, no-reasoning model → off, no model → off).
+
+### Changed
+- `config.ts`: new `respectManualSelection` and `holdOnLightReadOnly` fields (both default `false`) with validation; `computeSignals()` now also reports `simpleViewOnly`.
 
 - `enabled` config flag (default `true`). When `false`, the extension dispatches the user's base
   thinking level unchanged on every request — a master switch to disable the router without
@@ -14,6 +25,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [S
   these prefixes (e.g. `git status`, `ls`, `cat`) are treated as read-only instead of mutating, so
   plain inspection commands no longer block the read-only downshift.
 - CI workflow (`.github/workflows/ci.yml`): typecheck + tests on push and pull request.
+- Documentation: `README.md` "Architecture note — how Pi applies thinking levels" and "Known
+  limitations" sections; `.dev/DESIGN.md` §3.1 "How Pi applies thinking levels (turn boundaries)";
+  both explain why manual `/thinking` does not apply mid-turn and that automatic per-request
+  routing works by design.
+- Documentation: `README.md` and `.dev/DESIGN.md` §14 "Proposed improvements" — a backlog of
+  eight non-breaking ideas (respectManualSelection, read/ls/grep distinction, state write
+  frequency, probe simulation, hot-reload, turn_end subscription, integration tests, per-turn
+  level range in status line).
 
 ### Changed
 

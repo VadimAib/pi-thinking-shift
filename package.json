@@ -1,6 +1,6 @@
 {
   "name": "pi-thinking-shift",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Deterministic per-request thinking-level routing for Pi. No model, no network, no download.",
   "type": "module",
   "license": "MIT",

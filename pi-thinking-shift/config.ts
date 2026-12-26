@@ -57,6 +57,13 @@ export interface Config {
 	followModelSwitch: boolean;
 	/** Master switch: when false, the extension dispatches `base` unchanged on every request. */
 	enabled: boolean;
+	/** Hold at base on read-only continuations that only used cheap view commands
+	 * (ls/grep/cat/find/glob or read-only bash) instead of downshifting. */
+	holdOnLightReadOnly: boolean;
+	/** When true and the user changed the level manually since the last dispatch, hold at `base`
+	 * on `continuation` instead of auto downshift/upshift. Defaults to false so the §4 rule
+	 * table is unchanged for existing users. */
+	respectManualSelection: boolean;
 	/** Bash command prefixes treated as read-only (e.g. `git status`, `ls`, `cat`). */
 	bashReadOnlyPatterns: string[];
 }
@@ -84,6 +91,8 @@ export const DEFAULT_CONFIG: Config = {
 	defaultToEffort: false,
 	followModelSwitch: true,
 	enabled: true,
+	respectManualSelection: false,
+	holdOnLightReadOnly: false,
 	bashReadOnlyPatterns: [],
 };
 
@@ -155,6 +164,8 @@ export function normalizeConfig(raw: unknown): Config {
 		defaultToEffort: asBoolean(root.defaultToEffort, DEFAULT_CONFIG.defaultToEffort),
 		followModelSwitch: asBoolean(root.followModelSwitch, DEFAULT_CONFIG.followModelSwitch),
 		enabled: asBoolean(root.enabled, DEFAULT_CONFIG.enabled),
+		respectManualSelection: asBoolean(root.respectManualSelection, DEFAULT_CONFIG.respectManualSelection),
+		holdOnLightReadOnly: asBoolean(root.holdOnLightReadOnly, DEFAULT_CONFIG.holdOnLightReadOnly),
 		bashReadOnlyPatterns: Array.isArray(root.bashReadOnlyPatterns)
 			? root.bashReadOnlyPatterns.filter((p): p is string => typeof p === "string")
 			: DEFAULT_CONFIG.bashReadOnlyPatterns,

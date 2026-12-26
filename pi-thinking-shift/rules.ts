@@ -26,6 +26,15 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
 	"web_fetch",
 ]);
 
+/** Cheap, local view commands that are read-only but not "heavy reading" (`read` / `web_fetch`). */
+export const LIGHT_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
+	"ls",
+	"grep",
+	"find",
+	"glob",
+	"cat",
+]);
+
 /** Tools that change state. A successful call means real work is happening. */
 export const MUTATING_TOOLS: ReadonlySet<string> = new Set(["edit", "write", "bash", "patch"]);
 
@@ -247,26 +256,50 @@ export interface ContextSignals {
 	readOnlyCount: number;
 	totalBytes: number;
 	hasEmptyOutput: boolean;
+	/** All results were cheap view commands (ls/grep/cat/find/glob or read-only bash),
+	 * not heavy reading (`read` / `web_fetch`). */
+	simpleViewOnly: boolean;
 	consecutiveFailures: number;
 	consecutiveSuccesses: number;
 }
+
+type ComputeSignalsOptions = {
+	/** Bash command prefixes treated as read-only (e.g. `git status`, `cat`). */
+	bashReadOnlyPatterns?: ReadonlySet<string>;
+};
 
 /** Compute `ContextSignals` from tool results and message history. */
 export function computeSignals(
 	results: readonly ToolOutcome[],
 	consecutiveFailures: number,
 	consecutiveSuccesses: number,
+	options: ComputeSignalsOptions = {},
 ): ContextSignals {
 	let mutatingCount = 0;
 	let readOnlyCount = 0;
 	let totalBytes = 0;
 	let hasEmptyOutput = false;
+	let simpleViewOnly = results.length > 0;
+
+	const patterns = options.bashReadOnlyPatterns;
+
+	const isLightViewResult = (result: ToolOutcome): boolean => {
+		if (LIGHT_READ_ONLY_TOOLS.has(result.toolName)) return true;
+		if (result.toolName === "bash" && result.command && patterns?.size) {
+			const cmd = result.command.trim();
+			for (const pattern of patterns) {
+				if (cmd.startsWith(pattern)) return true;
+			}
+		}
+		return false;
+	};
 
 	for (const result of results) {
 		totalBytes += result.outputBytes ?? 0;
 		if ((result.outputBytes ?? 0) === 0) hasEmptyOutput = true;
 		if (MUTATING_TOOLS.has(result.toolName)) mutatingCount++;
 		else if (READ_ONLY_TOOLS.has(result.toolName)) readOnlyCount++;
+		if (!isLightViewResult(result)) simpleViewOnly = false;
 	}
 
 	return {
@@ -275,6 +308,7 @@ export function computeSignals(
 		readOnlyCount,
 		totalBytes,
 		hasEmptyOutput,
+		simpleViewOnly,
 		consecutiveFailures,
 		consecutiveSuccesses,
 	};
@@ -320,6 +354,8 @@ export function resolveLevel(
 		upshiftOnConsecutiveFailures: number;
 		downshiftOnConsecutiveSuccesses: number;
 		bashReadOnlyPatterns?: string[];
+		/** Hold at base on read-only continuations that only used cheap view commands. */
+		holdOnLightReadOnly: boolean;
 	},
 	signals: ContextSignals = {
 		toolCount: 0,
@@ -327,6 +363,7 @@ export function resolveLevel(
 		readOnlyCount: 0,
 		totalBytes: 0,
 		hasEmptyOutput: false,
+		simpleViewOnly: false,
 		consecutiveFailures: 0,
 		consecutiveSuccesses: 0,
 	},
@@ -367,6 +404,10 @@ export function resolveLevel(
 			if (config.downshiftOnEmptyOutput && signals.hasEmptyOutput) {
 				downshift += 1;
 			}
+		}
+		// Light read-only (cheap view commands only): hold at base instead of downshifting.
+		if (config.holdOnLightReadOnly && signals.simpleViewOnly) {
+			downshift = 0;
 		}
 	}
 

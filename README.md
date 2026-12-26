@@ -3,7 +3,7 @@
 Deterministic per-request thinking-level routing for Pi. The user selects a base level; the
 extension adjusts it per request with fixed rules. No model, no network, no download.
 
-Status: implemented (v0.2.1). Specification: see `.dev/DESIGN.md` (development document, not published).
+Status: implemented (v0.3.0). Specification: see `.dev/DESIGN.md` (development document, not published).
 
 Repository: <https://github.com/VadimAib/pi-thinking-shift>
 
@@ -120,13 +120,15 @@ Missing or invalid files fall back to defaults; a broken file never stops pi fro
 | `autoActivate` | `true` | Write `defaultProvider`/`defaultModel` when `defaultModel` is unset. |
 | `defaultToEffort` | `false` | Overwrite `defaultProvider`/`defaultModel` with `auto/effort` on every session start, so all new sessions begin with thinking-level routing. |
 | `followModelSwitch` | `true` | Treat a physical model picked in `/model` as the routing target. |
+| `respectManualSelection` | `false` | Hold at `base` on `continuation` when the user changed the level manually since the last dispatch. |
+| `holdOnLightReadOnly` | `false` | Hold at `base` on read-only continuations that only used cheap view commands (`ls`/`grep`/`find`/`glob`/`cat` or read-only `bash`); heavy reading (`read`/`web_fetch`) still downshifts. |
 
 ## Status line
 
 `think <level> (<source>) → <model>`; when `level !== base`:
 `think <level> (base <base>, <source>) → <model>`.
 
-Sources: `base`, `downshift`, `held`, `upshift`, `retry`, `direct`, `off`, `no-thinking`.
+Sources: `base`, `downshift`, `held`, `upshift`, `retry`, `direct`, `off`, `no-thinking`. When the level changed more than once within a turn, the turn range is appended: `think <level> (base <base>, <source>) <min>…<max> → <model>`.
 
 ## Install
 
@@ -162,6 +164,36 @@ pi -e . --thinking high "Read package.json and tell me the name field"
 pi -e . "And the version field?"
 ```
 
+## Architecture note — how Pi applies thinking levels
+
+Pi applies a thinking level to a model **at the start of each agent turn**, inside `prepareRequest`
+(`pi-coding-agent/dist/core/agent-session.js`, `_installAgentRequestProjection`). The flow is:
+
+1. Pi reads `agent.state.thinkingLevel` (the value you set with `/thinking` or shift+tab).
+2. It calls the virtual model's `route()` with that level as `base` and a `reason`
+   (`user`, `continuation`, `retry`, `direct`).
+3. The extension resolves an effective level and returns it together with a physical model.
+4. Pi clamps the level to the model's capabilities and streams the response.
+
+Because the level is fixed at the **start of the turn**, two consequences follow:
+
+- **Automatic per-request routing works.** On every `continuation` step (after tool results), Pi calls
+  `route()` again, so the extension can raise or lower the level based on read-only / mutating /
+  failed evidence. This is what `pi-thinking-shift` does.
+- **Manual `/thinking` does not apply mid-turn.** If you change the level while an agent run is active,
+  the new level takes effect only on the **next user request** that starts a new turn. The current
+  stream keeps the level selected when that turn began. This is a property of Pi's core, not a bug
+  in the extension.
+
+### Known limitations
+
+| Limitation | Explanation | Workaround |
+|---|---|---|
+| Manual level change does not affect the active turn | Pi fixes the level at turn start; `/thinking` updates session state but the current stream is already committed. | Wait for the turn to end, then send the next message. |
+| Extension can override manual base on `continuation` | Read-only results downshift to `base − 1` even if you manually picked `high`. | Set `"downshiftContinuations": false` to keep `base` on continuations. |
+| No classifier | Decisions are based on tool names and output size, not on prompt semantics. | Use adaptive flags to add more triggers, or accept deterministic rule-based routing. |
+| Persistence across Pi restarts | Router state (`requests`, `consecutiveFailures`, …) is stored in the session JSONL via `pi.virtual-model-state`; it survives restarts but appends one record per `route()` call where state changed. | None needed; records are small (~200 bytes) and share the session file. |
+
 ## Commands
 
 `thinking-shift` — status, reload, probe:
@@ -172,14 +204,15 @@ pi> /thinking-shift reload
 pi> /thinking-shift probe
 ```
 
-`probe` prints the config path, level bounds, step sizes, threshold, `holdOnMutating`, and the
-state of every adaptive flag.
+`probe` prints the config path, level bounds, step sizes, threshold, `holdOnMutating`, the state
+of every adaptive flag, and a simulation of the next `user` and `continuation` dispatch based on
+recent session messages (`probe: next user → <base>; next continuation → <level> (<source>)`).
 
 ## Testing
 
 ```bash
 npm run typecheck   # tsc --noEmit
-npm test            # vitest --run (85 tests)
+npm test            # vitest --run (116 tests)
 ```
 
 Routing demo — compares the default config with all adaptive flags enabled:
@@ -189,6 +222,21 @@ npx esbuild pi-thinking-shift/rules.ts --bundle --format=esm \
   --outfile=.dev/out/demo.mjs --log-level=error
 node .dev/demo-routing.mjs
 ```
+
+## Proposed improvements (implemented in v0.3.0)
+
+All eight ideas from `.dev/DESIGN.md` §14 are implemented in this version:
+
+| # | Area | Implemented in v0.3.0 |
+|---|------|-----------------------|
+| 1 | Routing | `respectManualSelection` config flag (default `false`). |
+| 2 | Routing | `holdOnLightReadOnly` config flag (default `false`) — cheap view commands hold at `base`. |
+| 3 | State | `route()` only emits `state` when `lastLevel`, `consecutiveFailures`, `consecutiveSuccesses` or the per-turn range change. |
+| 4 | Commands | `thinking-shift probe` simulates the next `user` and `continuation` dispatch. |
+| 5 | Config | Hot-reload of `pi-thinking-shift.json` on mtime change in `route()`. |
+| 6 | Integration | `turn_end` subscription records failures and updates counters without a `retry`. |
+| 7 | Tests | `.dev/test/route.test.ts` integration tests for `route()`. |
+| 8 | UX | Per-turn level range (`turnMin`…`turnMax`) in the status line. |
 
 ## File layout
 

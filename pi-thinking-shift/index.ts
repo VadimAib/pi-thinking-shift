@@ -17,10 +17,10 @@
  * Usage: pi -e . --model auto/effort
  */
 
-import { readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Api, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
-import type { ExtensionAPI, ExtensionContext, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ModelRouteRequest, TurnEndEvent } from "@earendil-works/pi-coding-agent";
 import {
 	clampLevel,
 	computeSignals,
@@ -28,12 +28,15 @@ import {
 	LEVELS,
 	Level,
 	isLevel,
+	levelIndex,
 	resolveLevel,
 	snapToSupported,
 	supportedLevels,
 	toolResultsSinceLastUser,
+	ToolMessage,
+	type RouteInput,
 } from "./rules.ts";
-import { agentDir, loadConfig, type Config } from "./config.ts";
+import { agentDir, configPath, loadConfig, type Config } from "./config.ts";
 
 const PROVIDER = "auto";
 const MODEL_ID = "effort";
@@ -45,7 +48,19 @@ interface RouterState {
 	lastLevel: Level;
 	consecutiveFailures: number;
 	consecutiveSuccesses: number;
+	/** Min and max level dispatched within the current turn (reset on `reason: "user"`). */
+	turnMin: Level;
+	turnMax: Level;
 }
+
+/**
+ * A new `RouterState` object (and therefore a `pi.virtual-model-state` entry in
+ * the session) is only emitted when one of these key fields actually changed:
+ * `lastLevel`, `consecutiveFailures`, `consecutiveSuccesses`, `turnMin`, `turnMax`.
+ * PI compares `route.state !== state` by reference, so returning the same object
+ * skips the append. Everything else — including `requests` — can change without
+ * forcing a write; `requests` is only bumped when a new object is emitted.
+ */
 
 interface Runtime {
 	config: Config;
@@ -53,16 +68,31 @@ interface Runtime {
 	/** Physical model the user picked in `/model`; overrides "the model that answered last". */
 	pinned?: Model<Api>;
 	lastError?: string;
+	/**
+	 * Outcome of the most recent turn, observed via `turn_end`. Used to update the consecutive
+	 * failure/success counters even when no `retry` request follows, so a failed turn that ends
+	 * without retry is not mistaken for a success on the next request.
+	 */
+	lastTurnFailed: boolean;
+	/** Last observed mtime of `pi-thinking-shift.json`, for hot-reload in `route()`. */
+	configMtime: number | undefined;
 }
 
 const runtime: Runtime = {
 	config: loadConfig().config,
 	loaded: loadConfig(),
+	lastTurnFailed: false,
+	configMtime: undefined,
 };
 
 function reload(): void {
 	runtime.loaded = loadConfig();
 	runtime.config = runtime.loaded.config;
+	try {
+		runtime.configMtime = statSync(configPath()).mtimeMs;
+	} catch {
+		runtime.configMtime = undefined;
+	}
 }
 
 /** Whether a catalog entry is a real model rather than a virtual one. */
@@ -82,13 +112,23 @@ function toThinkingLevel(level: Level, model: Model<Api>): ModelThinkingLevel {
 	return snapToSupported(level, supportedLevels(model)) as ModelThinkingLevel;
 }
 
-/** Status line: `think <level> (<source>) → <model>`; with base when different. */
-function showStatus(ctx: ExtensionContext, level: Level, base: Level, source: string, model: Model<Api> | undefined): void {
+/** Status line: `think <level> (<source>) → <model>`; with base when different.
+ * When the level changed more than once within the turn, append the turn range. */
+function showStatus(
+	ctx: ExtensionContext,
+	level: Level,
+	base: Level,
+	source: string,
+	model: Model<Api> | undefined,
+	turnMin?: Level,
+	turnMax?: Level,
+): void {
 	const config = runtime.config;
 	if (!config.showStatus) return;
 	const detail = level === base ? source : `base ${base}, ${source}`;
+	const range = turnMin !== undefined && turnMax !== undefined && turnMin !== turnMax ? ` ${turnMin}…${turnMax}` : "";
 	try {
-		ctx.ui.setStatus(STATUS_KEY, `think ${level} (${detail}) → ${model?.id ?? "?"}`);
+		ctx.ui.setStatus(STATUS_KEY, `think ${level} (${detail}${range}) → ${model?.id ?? "?"}`);
 	} catch {
 		// Status output is best effort.
 	}
@@ -213,6 +253,20 @@ export default function (pi: ExtensionAPI) {
 		name: "Auto (thinking level)",
 		thinkingLevels: SELECTABLE_LEVELS,
 		route(request: ModelRouteRequest<RouterState>, ctx: ExtensionContext) {
+			// Hot-reload config when pi-thinking-shift.json changes on disk, without requiring
+			// `/thinking-shift reload`. Only re-emit state when the file's mtime actually changed.
+			const path = configPath();
+			let mtime: number | undefined;
+			try {
+				mtime = statSync(path).mtimeMs;
+			} catch {
+				mtime = undefined;
+			}
+			if (mtime !== undefined && mtime !== runtime.configMtime) {
+				runtime.configMtime = mtime;
+				reload();
+			}
+
 			const model = pickModel(request, ctx);
 			const base = isLevel(request.thinkingLevel) ? request.thinkingLevel : "medium";
 
@@ -244,14 +298,54 @@ export default function (pi: ExtensionAPI) {
 				const prevSuccesses = prev?.consecutiveSuccesses ?? 0;
 
 				// Update consecutive failure/success counters from the previous turn.
-				const consecutiveFailures = request.failed ? prevFailures + 1 : 0;
-				const consecutiveSuccesses = request.failed ? 0 : prevSuccesses + 1;
+				// A failed turn that ends without a retry is observed via `turn_end`
+				// (runtime.lastTurnFailed) so it is not mistaken for a success here.
+				const wasFailed = request.failed || runtime.lastTurnFailed;
+				if (wasFailed) runtime.lastTurnFailed = false;
+				const consecutiveFailures = wasFailed ? prevFailures + 1 : 0;
+				const consecutiveSuccesses = wasFailed ? 0 : prevSuccesses + 1;
+
+				// respectManualSelection: if the user changed the level manually since the
+				// last dispatch, hold at base instead of auto downshift/upshift on continuation.
+				if (
+					runtime.config.respectManualSelection &&
+					request.reason === "continuation" &&
+					prev &&
+					prev.lastLevel !== base
+				) {
+					// Hold at base: the turn range collapses to the held level.
+					const turnMin = base;
+					const turnMax = base;
+					const stateChanged =
+						base !== prev.lastLevel ||
+						consecutiveFailures !== prevFailures ||
+						consecutiveSuccesses !== prevSuccesses ||
+						turnMin !== (prev?.turnMin ?? base) ||
+						turnMax !== (prev?.turnMax ?? base);
+					const state: RouterState | undefined = stateChanged
+						? {
+							requests: (prev?.requests ?? 0) + 1,
+							lastLevel: base,
+							consecutiveFailures,
+							consecutiveSuccesses,
+							turnMin,
+							turnMax,
+						}
+						: (prev as RouterState | undefined);
+					showStatus(ctx, base, base, "held", model, turnMin, turnMax);
+					return {
+						model,
+						thinkingLevel: toThinkingLevel(base, model),
+						state,
+					};
+				}
 
 				const results = toolResultsSinceLastUser(request.messages);
 				const signals: ContextSignals = computeSignals(
 					results,
 					consecutiveFailures,
 					consecutiveSuccesses,
+					{ bashReadOnlyPatterns: new Set(runtime.config.bashReadOnlyPatterns) },
 				);
 
 				const { level, source } = resolveLevel(request, {
@@ -273,16 +367,40 @@ export default function (pi: ExtensionAPI) {
 					upshiftOnConsecutiveFailures: runtime.config.upshiftOnConsecutiveFailures,
 					downshiftOnConsecutiveSuccesses: runtime.config.downshiftOnConsecutiveSuccesses,
 					bashReadOnlyPatterns: runtime.config.bashReadOnlyPatterns,
+					holdOnLightReadOnly: runtime.config.holdOnLightReadOnly,
 				}, signals);
 
-				const state: RouterState = {
-					requests: (prev?.requests ?? 0) + 1,
-					lastLevel: level,
-					consecutiveFailures,
-					consecutiveSuccesses,
-				};
+				// Per-turn level range: reset on a fresh user turn, otherwise track min/max.
+				const isUserTurn = request.reason === "user";
+				const prevTurnMin = prev?.turnMin ?? level;
+				const prevTurnMax = prev?.turnMax ?? level;
+				const levelIdx = levelIndex(level);
+				const turnMin = isUserTurn ? level : (levelIdx < levelIndex(prevTurnMin) ? level : prevTurnMin);
+				const turnMax = isUserTurn ? level : (levelIdx > levelIndex(prevTurnMax) ? level : prevTurnMax);
 
-				showStatus(ctx, level, base, source, model);
+				// Emit a new state object only when a key field actually changed.
+				// PI compares `route.state !== state` by reference, so returning the
+				// same object skips the `pi.virtual-model-state` append on this call.
+				// `requests` is not a key field and is only bumped on re-emit.
+				const stateChanged =
+					level !== (prev?.lastLevel ?? base) ||
+					consecutiveFailures !== prevFailures ||
+					consecutiveSuccesses !== prevSuccesses ||
+					turnMin !== prevTurnMin ||
+					turnMax !== prevTurnMax;
+
+				const state: RouterState | undefined = stateChanged
+					? {
+						requests: (prev?.requests ?? 0) + 1,
+						lastLevel: level,
+						consecutiveFailures,
+						consecutiveSuccesses,
+						turnMin,
+						turnMax,
+					}
+					: (prev as RouterState | undefined);
+
+				showStatus(ctx, level, base, source, model, turnMin, turnMax);
 				return {
 					model,
 					thinkingLevel: toThinkingLevel(level, model),
@@ -315,6 +433,54 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 			if (command === "probe") {
+				// Simulate the next `user` and `continuation` dispatch from recent session messages,
+				// so the user can see which level the router would apply on the next turn.
+				const base = isLevel(ctx.thinkingLevel) ? ctx.thinkingLevel : "medium";
+				let contLevel = base;
+				let contSource = "base";
+				try {
+					const entries = ctx.sessionManager.getEntries() as { type: string; message?: unknown }[];
+					const recent: ToolMessage[] = entries
+						.filter((e) => e.type === "message" && e.message)
+						.map((e) => e.message as unknown as ToolMessage);
+					let start = 0;
+					for (let i = recent.length - 1; i >= 0; i--) {
+						if (recent[i]?.role === "user") {
+							start = i + 1;
+							break;
+						}
+					}
+					const contMessages = recent.slice(start);
+					const contResults = toolResultsSinceLastUser(contMessages);
+					const contSignals = computeSignals(contResults, 0, 0);
+					const contInput: RouteInput = { thinkingLevel: base, reason: "continuation", messages: contMessages };
+					const contCfg = {
+						minLevel: runtime.config.minLevel,
+						maxLevel: runtime.config.maxLevel,
+						directLevel: runtime.config.directLevel,
+						downshiftContinuations: runtime.config.downshiftContinuations,
+						downshiftSteps: runtime.config.downshiftSteps,
+						upshiftOnFailure: runtime.config.upshiftOnFailure,
+						upshiftSteps: runtime.config.upshiftSteps,
+						readOnlyThreshold: runtime.config.readOnlyThreshold,
+						holdOnMutating: runtime.config.holdOnMutating,
+						downshiftOnNoTools: runtime.config.downshiftOnNoTools,
+						aggressiveReadOnlyDownshift: runtime.config.aggressiveReadOnlyDownshift,
+						downshiftOnEmptyOutput: runtime.config.downshiftOnEmptyOutput,
+						upshiftOnMultipleTools: runtime.config.upshiftOnMultipleTools,
+						upshiftOnMutatingSequence: runtime.config.upshiftOnMutatingSequence,
+						upshiftOnLargeOutput: runtime.config.upshiftOnLargeOutput,
+						upshiftOnConsecutiveFailures: runtime.config.upshiftOnConsecutiveFailures,
+						downshiftOnConsecutiveSuccesses: runtime.config.downshiftOnConsecutiveSuccesses,
+						bashReadOnlyPatterns: runtime.config.bashReadOnlyPatterns,
+						holdOnLightReadOnly: runtime.config.holdOnLightReadOnly,
+					};
+					const simulated = resolveLevel(contInput, contCfg, contSignals);
+					contLevel = simulated.level;
+					contSource = simulated.source;
+				} catch {
+					// Best effort: simulation failures do not break `probe`.
+				}
 				const lines = [
 					`config: ${runtime.loaded.path}${runtime.loaded.exists ? "" : " (missing, using defaults)"}${
 						runtime.loaded.error ? ` — ${runtime.loaded.error}` : ""
@@ -325,6 +491,7 @@ export default function (pi: ExtensionAPI) {
 					} (${runtime.config.upshiftSteps}x)`,
 					`readOnlyThreshold ${runtime.config.readOnlyThreshold} B, holdOnMutating ${runtime.config.holdOnMutating}, defaultToEffort ${runtime.config.defaultToEffort}`,
 				`adaptive: noTools ${runtime.config.downshiftOnNoTools ? "on" : "off"}, aggressiveRO ${runtime.config.aggressiveReadOnlyDownshift ? "on" : "off"}, emptyOut ${runtime.config.downshiftOnEmptyOutput ? "on" : "off"}, multiTools ${runtime.config.upshiftOnMultipleTools ? "on" : "off"}, mutSeq ${runtime.config.upshiftOnMutatingSequence ? "on" : "off"}, largeOut ${runtime.config.upshiftOnLargeOutput ? "on" : "off"}, consFail ${runtime.config.upshiftOnConsecutiveFailures || "off"}, consSucc ${runtime.config.downshiftOnConsecutiveSuccesses || "off"}`,
+					`probe: next user → ${base}; next continuation → ${contLevel} (${contSource})`,
 					runtime.lastError ? `last error: ${runtime.lastError}` : "",
 				].filter(Boolean);
 				ctx.ui.notify(lines.join("\n"), "info");
@@ -359,6 +526,27 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 		if (active || !runtime.config.autoActivate) return;
+	});
+
+	/**
+	 * Observe the end of each turn so failures/successes are recorded even when no `retry`
+	 * request follows. Updates `runtime.lastTurnFailed` (consumed by `route()` to keep the
+	 * consecutive counters accurate) and `runtime.lastError` (shown in status/probe).
+	 */
+	pi.on("turn_end", (event: TurnEndEvent, _ctx: ExtensionContext) => {
+		const { message, toolResults } = event;
+		const assistant = message.role === "assistant" ? message : undefined;
+		const failed =
+			assistant?.stopReason === "error" ||
+			!!assistant?.errorMessage ||
+			toolResults.some((result) => result.isError === true);
+		if (failed) {
+			runtime.lastTurnFailed = true;
+			runtime.lastError = assistant?.errorMessage ?? "turn failed";
+		} else {
+			runtime.lastTurnFailed = false;
+			runtime.lastError = undefined;
+		}
 	});
 
 	/**
