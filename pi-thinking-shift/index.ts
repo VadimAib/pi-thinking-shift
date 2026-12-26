@@ -76,6 +76,16 @@ interface Runtime {
 	lastTurnFailed: boolean;
 	/** Last observed mtime of `pi-thinking-shift.json`, for hot-reload in `route()`. */
 	configMtime: number | undefined;
+	/** Last resolved routing decision, shown by `/thinking-shift status` so the user can see
+	 * which level is in effect right now (not only the "Auto" model name). */
+	lastRoute?: {
+		level: Level;
+		base: Level;
+		source: string;
+		model?: string;
+		turnMin?: Level;
+		turnMax?: Level;
+	};
 }
 
 const runtime: Runtime = {
@@ -124,6 +134,9 @@ function showStatus(
 	turnMax?: Level,
 ): void {
 	const config = runtime.config;
+	// Always record the last decision so `/thinking-shift status` can report the level
+	// that is in effect right now, even when the footer status line is disabled.
+	runtime.lastRoute = { level, base, source, model: model?.id, turnMin, turnMax };
 	if (!config.showStatus) return;
 	const detail = level === base ? source : `base ${base}, ${source}`;
 	const range = turnMin !== undefined && turnMax !== undefined && turnMin !== turnMax ? ` ${turnMin}…${turnMax}` : "";
@@ -498,6 +511,7 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 			const { config, loaded } = runtime;
+			const base = isLevel(ctx.thinkingLevel) ? ctx.thinkingLevel : "medium";
 			const lines = [
 				`config: ${loaded.path}${loaded.exists ? "" : " (missing, using defaults)"}${loaded.error ? ` — ${loaded.error}` : ""}`,
 				`levels: ${config.minLevel} … ${config.maxLevel}, direct ${config.directLevel}`,
@@ -507,6 +521,12 @@ export default function (pi: ExtensionAPI) {
 				`readOnlyThreshold ${config.readOnlyThreshold} B, holdOnMutating ${config.holdOnMutating}, defaultToEffort ${config.defaultToEffort}`,
 				`adaptive: noTools ${config.downshiftOnNoTools ? "on" : "off"}, aggressiveRO ${config.aggressiveReadOnlyDownshift ? "on" : "off"}, emptyOut ${config.downshiftOnEmptyOutput ? "on" : "off"}, multiTools ${config.upshiftOnMultipleTools ? "on" : "off"}, mutSeq ${config.upshiftOnMutatingSequence ? "on" : "off"}, largeOut ${config.upshiftOnLargeOutput ? "on" : "off"}, consFail ${config.upshiftOnConsecutiveFailures || "off"}, consSucc ${config.downshiftOnConsecutiveSuccesses || "off"}`,
 				`autoActivate ${config.autoActivate ? "on" : "off"}, followModelSwitch ${config.followModelSwitch ? "on" : "off"}`,
+				// Live routing state: which level is in effect right now (not only the "Auto" model name).
+				`base: ${base}`,
+				runtime.lastRoute
+					? `last route: think ${runtime.lastRoute.level} (${runtime.lastRoute.source}${runtime.lastRoute.base === runtime.lastRoute.level ? "" : ` base ${runtime.lastRoute.base}`})${runtime.lastRoute.turnMin !== undefined && runtime.lastRoute.turnMax !== undefined && runtime.lastRoute.turnMin !== runtime.lastRoute.turnMax ? ` ${runtime.lastRoute.turnMin}…${runtime.lastRoute.turnMax}` : ""} → ${runtime.lastRoute.model ?? "-"}`
+					: "last route: (no requests yet)",
+				runtime.pinned ? `pinned: ${runtime.pinned.provider}/${runtime.pinned.id}` : "",
 				runtime.lastError ? `last error: ${runtime.lastError}` : "",
 			].filter(Boolean);
 			ctx.ui.notify(lines.join("\n"), "info");

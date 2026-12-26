@@ -3,9 +3,15 @@
 All notable changes to this project are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [SemVer](https://semver.org/).
 
-## [Unreleased] — 0.3.0
+## [Unreleased]
 
 ### Added
+- None yet.
+
+## [0.3.1] — 2026-12-26
+
+### Added
+- `/thinking-shift status` now prints the live routing state: `base` (the level the user selected with `/thinking` or shift+tab) and `last route: think <level> (source) → <model>` — so you can see which exact thinking level is in effect right now, instead of only the "Auto (thinking level)" model name.
 - `respectManualSelection` config flag (default `false`). When `true` and the user changed the level manually since the last dispatch, `continuation` holds at `base` instead of auto downshift/upshift (source `held`).
 - `holdOnLightReadOnly` config flag (default `false`). When `true`, read-only continuations that used only cheap view commands (`ls`/`grep`/`find`/`glob`/`cat` or read-only `bash`) hold at `base` instead of downshifting to `base − 1`. Heavy reading (`read` / `web_fetch`) still downshifts.
 - `router state` write-frequency optimization: `route()` emits a new `RouterState` object (and therefore a `pi.virtual-model-state` session entry) only when `lastLevel`, `consecutiveFailures`, `consecutiveSuccesses` or the per-turn `turnMin`/`turnMax` range actually change; `requests` is no longer bumped on every call.

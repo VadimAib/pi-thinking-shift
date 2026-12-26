@@ -3,7 +3,7 @@
 Deterministic per-request thinking-level routing for Pi. The user selects a base level; the
 extension adjusts it per request with fixed rules. No model, no network, no download.
 
-Status: implemented (v0.3.0). Specification: see `.dev/DESIGN.md` (development document, not published).
+Status: implemented (v0.3.1). Specification: see `.dev/DESIGN.md` (development document, not published).
 
 Repository: <https://github.com/VadimAib/pi-thinking-shift>
 
@@ -130,6 +130,8 @@ Missing or invalid files fall back to defaults; a broken file never stops pi fro
 
 Sources: `base`, `downshift`, `held`, `upshift`, `retry`, `direct`, `off`, `no-thinking`. When the level changed more than once within a turn, the turn range is appended: `think <level> (base <base>, <source>) <min>…<max> → <model>`.
 
+The status line is written to the footer on every `route()` call (controlled by `showStatus`). Because the model itself is always named "Auto (thinking level)", the status line — and `/thinking-shift status` below — is the place to see which exact level is in effect right now.
+
 ## Install
 
 ```bash
@@ -204,6 +206,12 @@ pi> /thinking-shift reload
 pi> /thinking-shift probe
 ```
 
+`status` prints the config path, level bounds, step sizes, adaptive flags, and the live routing
+state: `base` (the level you selected with `/thinking` or shift+tab) and `last route: think
+<level> (source) → <model>` — the level that was used on the most recent dispatch, plus the
+per-turn range when it changed more than once. Use this to see which exact thinking level is in
+effect right now.
+
 `probe` prints the config path, level bounds, step sizes, threshold, `holdOnMutating`, the state
 of every adaptive flag, and a simulation of the next `user` and `continuation` dispatch based on
 recent session messages (`probe: next user → <base>; next continuation → <level> (<source>)`).
@@ -237,6 +245,12 @@ All eight ideas from `.dev/DESIGN.md` §14 are implemented in this version:
 | 6 | Integration | `turn_end` subscription records failures and updates counters without a `retry`. |
 | 7 | Tests | `.dev/test/route.test.ts` integration tests for `route()`. |
 | 8 | UX | Per-turn level range (`turnMin`…`turnMax`) in the status line. |
+
+## Proposed improvements (implemented in v0.3.1)
+
+| # | Area | Implemented in v0.3.1 |
+|---|------|-----------------------|
+| 9 | UX | `/thinking-shift status` prints the live routing state (`base` + `last route: think <level> (source) → <model>`), so the exact thinking level in effect is visible instead of only the "Auto (thinking level)" model name. |
 
 ## File layout
 
