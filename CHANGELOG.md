@@ -3,12 +3,24 @@
 All notable changes to this project are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning: [SemVer](https://semver.org/).
 
+## [0.4.0] — 2026-12-26
+
+### Added
+- Real-time thinking level in the footer: the current base thinking level (`off`…`max`) is shown in the status line on every session start and whenever the user changes it (`/thinking`, Shift+Tab) or switches models (`/model`). Works with any model, not only `auto/effort`. Uses a separate footer key (`thinking-base`) so it does not conflict with the detailed `route()` status (`think <level> (source) → <model>`) when `auto/effort` is active. If the current model does not support reasoning at all (`reasoning: false`), the footer shows `thinking: off (model has no reasoning)` instead of the user's base level. If no model is chosen yet, only the base level is shown. The footer is updated only when the displayed text actually changes (deduplicated).
+- `showBaseThinkingLevel()` exported from the extension entry point.
+- `runtime` exported from the extension entry point.
+- 7 new unit tests for the real-time footer status (no model, reasoning model, non-reasoning model, default fallback, deduplication, different text, reload cache reset).
+
+### Changed
+- Footer status key for the base thinking level changed from `thinking-shift` to `thinking-base` to avoid conflict with the detailed `route()` status.
+- `/thinking-shift status` now prints an `effective:` line showing the level actually in effect, taking the model's `reasoning` capability into account.
+- Extension `Runtime` interface and `runtime` object are now exported.
+- Extension entry point `showBaseThinkingLevel` is now a module-level exported function (was nested inside the extension factory).
+
 ## [Unreleased]
 
 ### Added
 - None yet.
-
-## [0.3.1] — 2026-12-26
 
 ### Added
 - `/thinking-shift status` now prints the live routing state: `base` (the level the user selected with `/thinking` or shift+tab) and `last route: think <level> (source) → <model>` — so you can see which exact thinking level is in effect right now, instead of only the "Auto (thinking level)" model name.

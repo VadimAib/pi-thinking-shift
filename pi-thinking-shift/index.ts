@@ -41,7 +41,44 @@ import { agentDir, configPath, loadConfig, type Config } from "./config.ts";
 const PROVIDER = "auto";
 const MODEL_ID = "effort";
 const STATUS_KEY = "thinking-shift";
+/** Footer key for the base thinking level shown in real time, separate from
+ * the detailed `route()` status (`think <level> (source) → <model>`) which
+ * also writes to `STATUS_KEY` when the virtual model `auto/effort` is active. */
+const BASE_STATUS_KEY = "thinking-base";
 const SETTINGS_FILE = "settings.json";
+
+/**
+ * Show the current (base) thinking level in the footer, in real time.
+ * If the current model does not support reasoning at all, report `off`
+ * instead of the user's base level, so the user is not misled into
+ * thinking a level is active when the model ignores it.
+ *
+ * Only writes when the displayed text actually changes, to avoid
+ * spamming the footer on every session start / level switch.
+ *
+ * Exported for testing.
+ */
+export function showBaseThinkingLevel(runtime: Runtime, ctx: ExtensionContext): void {
+	const level = isLevel(ctx.thinkingLevel) ? ctx.thinkingLevel : "medium";
+	const model = ctx.model;
+	let text: string;
+	if (!model) {
+		// Model not yet chosen (early in session_start). Show the base level
+		// without claiming anything about the model's capabilities.
+		text = `thinking: ${level}`;
+	} else if (model.reasoning !== true) {
+		text = `thinking: off (model has no reasoning)`;
+	} else {
+		text = `thinking: ${level}`;
+	}
+	if (text === runtime.lastShownStatus) return;
+	runtime.lastShownStatus = text;
+	try {
+		ctx.ui.setStatus(BASE_STATUS_KEY, text);
+	} catch {
+		// Status output is best effort.
+	}
+}
 
 interface RouterState {
 	requests: number;
@@ -62,7 +99,7 @@ interface RouterState {
  * forcing a write; `requests` is only bumped when a new object is emitted.
  */
 
-interface Runtime {
+export interface Runtime {
 	config: Config;
 	loaded: ReturnType<typeof loadConfig>;
 	/** Physical model the user picked in `/model`; overrides "the model that answered last". */
@@ -76,6 +113,8 @@ interface Runtime {
 	lastTurnFailed: boolean;
 	/** Last observed mtime of `pi-thinking-shift.json`, for hot-reload in `route()`. */
 	configMtime: number | undefined;
+	/** Last text written to the footer status key, to avoid duplicate writes. */
+	lastShownStatus: string | undefined;
 	/** Last resolved routing decision, shown by `/thinking-shift status` so the user can see
 	 * which level is in effect right now (not only the "Auto" model name). */
 	lastRoute?: {
@@ -88,11 +127,12 @@ interface Runtime {
 	};
 }
 
-const runtime: Runtime = {
+export const runtime: Runtime = {
 	config: loadConfig().config,
 	loaded: loadConfig(),
 	lastTurnFailed: false,
 	configMtime: undefined,
+	lastShownStatus: undefined,
 };
 
 function reload(): void {
@@ -103,6 +143,8 @@ function reload(): void {
 	} catch {
 		runtime.configMtime = undefined;
 	}
+	// Config changed: force a status refresh on the next session_start / model switch.
+	runtime.lastShownStatus = undefined;
 }
 
 /** Whether a catalog entry is a real model rather than a virtual one. */
@@ -512,6 +554,9 @@ export default function (pi: ExtensionAPI) {
 			}
 			const { config, loaded } = runtime;
 			const base = isLevel(ctx.thinkingLevel) ? ctx.thinkingLevel : "medium";
+			const modelChosen = ctx.model !== undefined;
+			const modelSupportsThinking = ctx.model?.reasoning === true;
+			const effective = modelSupportsThinking ? base : "off";
 			const lines = [
 				`config: ${loaded.path}${loaded.exists ? "" : " (missing, using defaults)"}${loaded.error ? ` — ${loaded.error}` : ""}`,
 				`levels: ${config.minLevel} … ${config.maxLevel}, direct ${config.directLevel}`,
@@ -523,6 +568,9 @@ export default function (pi: ExtensionAPI) {
 				`autoActivate ${config.autoActivate ? "on" : "off"}, followModelSwitch ${config.followModelSwitch ? "on" : "off"}`,
 				// Live routing state: which level is in effect right now (not only the "Auto" model name).
 				`base: ${base}`,
+				modelChosen
+					? `effective: ${effective}${modelSupportsThinking ? "" : " (model has no reasoning)"}`
+					: "",
 				runtime.lastRoute
 					? `last route: think ${runtime.lastRoute.level} (${runtime.lastRoute.source}${runtime.lastRoute.base === runtime.lastRoute.level ? "" : ` base ${runtime.lastRoute.base}`})${runtime.lastRoute.turnMin !== undefined && runtime.lastRoute.turnMax !== undefined && runtime.lastRoute.turnMin !== runtime.lastRoute.turnMax ? ` ${runtime.lastRoute.turnMin}…${runtime.lastRoute.turnMax}` : ""} → ${runtime.lastRoute.model ?? "-"}`
 					: "last route: (no requests yet)",
@@ -533,8 +581,17 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
+	/** Show the current (base) thinking level in the footer, in real time.
+	 * If the current model does not support reasoning at all, report `off`
+	 * instead of the user's base level, so the user is not misled into
+	 * thinking a level is active when the model ignores it.
+	 *
+	 * Only writes when the displayed text actually changes, to avoid
+	 * spamming the footer on every session start / level switch. */
+
 	pi.on("session_start", (_event: unknown, ctx: ExtensionContext) => {
 		if (!runtime.config.enabled) return;
+		showBaseThinkingLevel(runtime, ctx);
 		const active = ctx.model?.provider === PROVIDER && ctx.model?.id === MODEL_ID;
 		const activation = ensureDefaultModel(runtime.config.autoActivate);
 		if (activation === "written" || activation === "overridden") {
@@ -546,6 +603,12 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 		if (active || !runtime.config.autoActivate) return;
+	});
+
+	/** Keep the footer in sync when the user changes the level (/thinking, Shift+Tab). */
+	pi.on("thinking_level_select", async (_event: { level: string }, ctx: ExtensionContext) => {
+		if (!runtime.config.enabled) return;
+		showBaseThinkingLevel(runtime, ctx);
 	});
 
 	/**
@@ -601,5 +664,7 @@ export default function (pi: ExtensionAPI) {
 				: `pi-thinking-shift: routing to ${chosen.provider}/${chosen.id}; it has no thinking levels, so every request dispatches at off.`,
 			"info",
 		);
+		// Footer reflects whether the newly chosen model supports reasoning at all.
+		showBaseThinkingLevel(runtime, ctx);
 	});
 }

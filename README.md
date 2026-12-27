@@ -132,6 +132,21 @@ Sources: `base`, `downshift`, `held`, `upshift`, `retry`, `direct`, `off`, `no-t
 
 The status line is written to the footer on every `route()` call (controlled by `showStatus`). Because the model itself is always named "Auto (thinking level)", the status line — and `/thinking-shift status` below — is the place to see which exact level is in effect right now.
 
+### Real-time thinking level (any model)
+
+The extension also writes `thinking: <level>` to the footer on every session start and whenever the user changes the level (`/thinking`, Shift+Tab) or switches models (`/model`). This works with **any** model — not only `auto/effort` — so the current thinking level is always visible in real time under the input field, no matter which model is active.
+
+The base level is written to a separate footer key (`thinking-base`), so it does not conflict with the detailed `route()` status (`think <level> (source) → <model>`) that appears when `auto/effort` is active — both can be visible at once.
+
+If the current model does not support reasoning at all (`reasoning: false`), the footer shows `thinking: off (model has no reasoning)` instead of the user's base level, so you are not misled into thinking a level is active when the model ignores it. If no model is chosen yet, only the base level is shown.
+
+The `/thinking-shift status` command also prints an `effective:` line showing the level actually in effect right now, taking the model's `reasoning` capability into account:
+
+```
+base: high
+effective: off (model has no reasoning)
+```
+
 ## Install
 
 ```bash
